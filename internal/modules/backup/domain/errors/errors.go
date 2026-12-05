@@ -13,4 +13,8 @@ var (
 	// ErrManifestCommit indicates that the run data exists but the manifest
 	// could not be committed.
 	ErrManifestCommit = errors.New("manifest commit failed")
+
+	// ErrInvalidBackup indicates that a backup run is missing, unreadable, or
+	// internally inconsistent.
+	ErrInvalidBackup = errors.New("invalid backup")
 )

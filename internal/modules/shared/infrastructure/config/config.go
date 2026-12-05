@@ -11,6 +11,7 @@ import (
 	"time"
 
 	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
+	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/ageidentity"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/endpoint"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/recipient"
 	"github.com/joho/godotenv"
@@ -44,18 +45,37 @@ type StorageTargets struct {
 
 // Config is the validated process configuration.
 type Config struct {
-	Environment    sharedConstants.Environment
-	DatabaseURL    string
-	StorageTargets StorageTargets
-	Primary        StorageTarget
-	Encryption     sharedConstants.EncryptionProfile
-	Recipients     []string
-	Compression    sharedConstants.Compression
-	IncludeGlobals bool
-	RunTimeout     time.Duration
-	LogLevel       sharedConstants.LogLevel
-	LogFormat      sharedConstants.LogFormat
-	Warnings       []string
+	Environment            sharedConstants.Environment
+	DatabaseURL            string
+	StorageTargets         StorageTargets
+	Primary                StorageTarget
+	Encryption             sharedConstants.EncryptionProfile
+	Recipients             []string
+	IdentityFile           string
+	Compression            sharedConstants.Compression
+	IncludeGlobals         bool
+	RestoreDatabaseURL     string
+	TrustedManifestSHA256  string
+	AllowUntrustedManifest bool
+	RunTimeout             time.Duration
+	LogLevel               sharedConstants.LogLevel
+	LogFormat              sharedConstants.LogFormat
+	Warnings               []string
+}
+
+// Requirements declares which configuration groups a command consumes.
+type Requirements struct {
+	Backup        bool
+	Database      bool
+	Recipients    bool
+	Identity      bool
+	RestoreTarget bool
+}
+
+// LoadArgs holds the command requirements and CLI overrides used by Load.
+type LoadArgs struct {
+	Requirements Requirements
+	Overrides    Overrides
 }
 
 // Overrides contains non-secret values supplied by CLI flags.
@@ -65,22 +85,27 @@ type Overrides struct {
 }
 
 type rawConfig struct {
-	Environment       string `envconfig:"ENVIRONMENT" default:"development"`
-	DatabaseURL       string `envconfig:"DATABASE_URL" required:"true"`
-	StorageTargetsRaw string `envconfig:"STORAGE_TARGETS" required:"true"`
-	Encryption        string `envconfig:"ENCRYPTION" default:"age-pq"`
-	AgePQRecipients   string `envconfig:"AGE_PQ_RECIPIENTS"`
-	AgeX25519Raw      string `envconfig:"AGE_X25519_RECIPIENTS"`
-	Compression       string `envconfig:"COMPRESSION" default:"gzip"`
-	IncludeGlobals    bool   `envconfig:"INCLUDE_GLOBALS" default:"false"`
-	RunTimeout        string `envconfig:"RUN_TIMEOUT" default:"6h"`
-	LogLevel          string `envconfig:"LOG_LEVEL" default:"info"`
-	LogFormat         string `envconfig:"LOG_FORMAT" default:"json"`
+	Environment            string `envconfig:"ENVIRONMENT" default:"development"`
+	DatabaseURL            string `envconfig:"DATABASE_URL"`
+	StorageTargetsRaw      string `envconfig:"STORAGE_TARGETS" required:"true"`
+	Encryption             string `envconfig:"ENCRYPTION" default:"age-pq"`
+	AgePQRecipients        string `envconfig:"AGE_PQ_RECIPIENTS"`
+	AgeX25519Raw           string `envconfig:"AGE_X25519_RECIPIENTS"`
+	AgePQIdentityFile      string `envconfig:"AGE_PQ_IDENTITY_FILE"`
+	AgeX25519IdentityFile  string `envconfig:"AGE_X25519_IDENTITY_FILE"`
+	Compression            string `envconfig:"COMPRESSION" default:"gzip"`
+	IncludeGlobals         bool   `envconfig:"INCLUDE_GLOBALS" default:"false"`
+	RestoreDatabaseURL     string `envconfig:"RESTORE_DATABASE_URL"`
+	TrustedManifestSHA256  string `envconfig:"TRUSTED_MANIFEST_SHA256"`
+	AllowUntrustedManifest bool   `envconfig:"ALLOW_UNTRUSTED_MANIFEST" default:"false"`
+	RunTimeout             string `envconfig:"RUN_TIMEOUT" default:"6h"`
+	LogLevel               string `envconfig:"LOG_LEVEL" default:"info"`
+	LogFormat              string `envconfig:"LOG_FORMAT" default:"json"`
 }
 
 // Load reads, merges, and validates configuration from the environment and
 // optional CLI overrides. It never returns an error containing secret values.
-func Load(overrides Overrides) (*Config, error) {
+func Load(args LoadArgs) (*Config, error) {
 	environment, err := configuredEnvironment()
 	if err != nil {
 		return nil, fmt.Errorf("ENVIRONMENT: %w", err)
@@ -92,9 +117,9 @@ func Load(overrides Overrides) (*Config, error) {
 		return nil, fmt.Errorf("reading environment configuration: %w", err)
 	}
 
-	applyOverrides(applyOverridesArgs{Raw: &raw, Overrides: overrides})
+	applyOverrides(applyOverridesArgs{Raw: &raw, Overrides: args.Overrides})
 
-	cfg, err := buildConfig(raw)
+	cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: args.Requirements})
 	if err != nil {
 		return nil, err
 	}
@@ -147,8 +172,16 @@ func applyOverrides(args applyOverridesArgs) {
 	}
 }
 
+// buildConfigArgs holds the inputs for buildConfig.
+type buildConfigArgs struct {
+	Raw          rawConfig
+	Requirements Requirements
+}
+
 // buildConfig converts raw settings into a validated Config.
-func buildConfig(raw rawConfig) (*Config, error) {
+func buildConfig(args buildConfigArgs) (*Config, error) {
+	raw := args.Raw
+	requirements := args.Requirements
 	environmentRaw := strings.TrimSpace(raw.Environment)
 	if environmentRaw == "" {
 		environmentRaw = string(sharedConstants.EnvironmentDevelopment)
@@ -158,8 +191,21 @@ func buildConfig(raw rawConfig) (*Config, error) {
 		return nil, fmt.Errorf("ENVIRONMENT: %w", err)
 	}
 
-	if err := validateDatabaseURL(raw.DatabaseURL); err != nil {
-		return nil, err
+	if requirements.Database {
+		if err := validateDatabaseURL(validateDatabaseURLArgs{
+			Setting: "DATABASE_URL",
+			Raw:     raw.DatabaseURL,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if requirements.RestoreTarget {
+		if err := validateRestoreDatabaseURL(restoreDatabaseURLArgs{
+			RestoreURL:  raw.RestoreDatabaseURL,
+			DatabaseURL: raw.DatabaseURL,
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	targets, err := parseStorageTargets(raw.StorageTargetsRaw)
@@ -176,22 +222,36 @@ func buildConfig(raw rawConfig) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ENCRYPTION: %w", err)
 	}
-	recipients, warnings, err := selectRecipients(selectRecipientsArgs{
+
+	var recipients []string
+	var warnings []string
+	if requirements.Recipients {
+		recipients, warnings, err = selectRecipients(selectRecipientsArgs{
+			Encryption: encryption,
+			PQRaw:      raw.AgePQRecipients,
+			X25519Raw:  raw.AgeX25519Raw,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	identityFile, err := selectIdentityFile(selectIdentityFileArgs{
 		Encryption: encryption,
-		PQRaw:      raw.AgePQRecipients,
-		X25519Raw:  raw.AgeX25519Raw,
+		PQRaw:      raw.AgePQIdentityFile,
+		X25519Raw:  raw.AgeX25519IdentityFile,
+		Required:   requirements.Identity,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	compression, err := sharedConstants.ParseCompression(raw.Compression)
-	if err != nil {
-		return nil, fmt.Errorf("COMPRESSION: %w", err)
-	}
-
-	if raw.IncludeGlobals {
-		return nil, fmt.Errorf("INCLUDE_GLOBALS is not supported until Phase 2")
+	var compression sharedConstants.Compression
+	if requirements.Backup {
+		compression, err = sharedConstants.ParseCompression(raw.Compression)
+		if err != nil {
+			return nil, fmt.Errorf("COMPRESSION: %w", err)
+		}
 	}
 
 	timeout, err := parseRunTimeout(raw.RunTimeout)
@@ -210,35 +270,76 @@ func buildConfig(raw rawConfig) (*Config, error) {
 	}
 
 	return &Config{
-		Environment:    environment,
-		DatabaseURL:    raw.DatabaseURL,
-		StorageTargets: targets,
-		Primary:        primary,
-		Encryption:     encryption,
-		Recipients:     recipients,
-		Compression:    compression,
-		IncludeGlobals: raw.IncludeGlobals,
-		RunTimeout:     timeout,
-		LogLevel:       logLevel,
-		LogFormat:      logFormat,
-		Warnings:       warnings,
+		Environment:            environment,
+		DatabaseURL:            raw.DatabaseURL,
+		StorageTargets:         targets,
+		Primary:                primary,
+		Encryption:             encryption,
+		Recipients:             recipients,
+		IdentityFile:           identityFile,
+		Compression:            compression,
+		IncludeGlobals:         requirements.Backup && raw.IncludeGlobals,
+		RestoreDatabaseURL:     raw.RestoreDatabaseURL,
+		TrustedManifestSHA256:  strings.TrimSpace(raw.TrustedManifestSHA256),
+		AllowUntrustedManifest: raw.AllowUntrustedManifest,
+		RunTimeout:             timeout,
+		LogLevel:               logLevel,
+		LogFormat:              logFormat,
+		Warnings:               warnings,
 	}, nil
 }
 
-// validateDatabaseURL checks that the database URL is a PostgreSQL URL.
-func validateDatabaseURL(raw string) error {
+// validateDatabaseURLArgs holds the inputs for validateDatabaseURL.
+type validateDatabaseURLArgs struct {
+	Setting string
+	Raw     string
+}
+
+// validateDatabaseURL checks that a configured database URL is a PostgreSQL
+// URL, naming the setting without revealing its value.
+func validateDatabaseURL(args validateDatabaseURLArgs) error {
+	setting := args.Setting
+	raw := strings.TrimSpace(args.Raw)
+	if raw == "" {
+		return fmt.Errorf("%s is required", setting)
+	}
+
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("DATABASE_URL is not a valid URL")
+		return fmt.Errorf("%s is not a valid URL", setting)
 	}
 	if parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
-		return fmt.Errorf("DATABASE_URL must use the postgres or postgresql scheme")
+		return fmt.Errorf("%s must use the postgres or postgresql scheme", setting)
 	}
 	if parsed.Host == "" {
-		return fmt.Errorf("DATABASE_URL must include a host")
+		return fmt.Errorf("%s must include a host", setting)
 	}
 	if strings.Trim(parsed.Path, "/") == "" {
-		return fmt.Errorf("DATABASE_URL must include a database name")
+		return fmt.Errorf("%s must include a database name", setting)
+	}
+
+	return nil
+}
+
+// restoreDatabaseURLArgs holds the inputs for validateRestoreDatabaseURL.
+type restoreDatabaseURLArgs struct {
+	RestoreURL  string
+	DatabaseURL string
+}
+
+// validateRestoreDatabaseURL validates the explicit restore target and
+// rejects a target that would restore over the configured source database.
+func validateRestoreDatabaseURL(args restoreDatabaseURLArgs) error {
+	if err := validateDatabaseURL(validateDatabaseURLArgs{
+		Setting: "RESTORE_DATABASE_URL",
+		Raw:     args.RestoreURL,
+	}); err != nil {
+		return err
+	}
+
+	if databaseURL := strings.TrimSpace(args.DatabaseURL); databaseURL != "" &&
+		databaseURL == strings.TrimSpace(args.RestoreURL) {
+		return fmt.Errorf("RESTORE_DATABASE_URL must differ from DATABASE_URL")
 	}
 
 	return nil
@@ -401,6 +502,52 @@ func selectRecipients(args selectRecipientsArgs) ([]string, []string, error) {
 	}
 
 	return recipients, warnings, nil
+}
+
+// selectIdentityFileArgs holds the inputs for selectIdentityFile.
+type selectIdentityFileArgs struct {
+	Encryption sharedConstants.EncryptionProfile
+	PQRaw      string
+	X25519Raw  string
+	Required   bool
+}
+
+// selectIdentityFile returns and validates the identity file for the selected
+// encryption profile. Commands that do not consume a private identity ignore
+// identity settings entirely.
+func selectIdentityFile(args selectIdentityFileArgs) (string, error) {
+	if !args.Required {
+		return "", nil
+	}
+
+	var selectedRaw string
+	var selectedName string
+
+	switch args.Encryption {
+	case sharedConstants.EncryptionAgePQ:
+		selectedRaw, selectedName = args.PQRaw, "AGE_PQ_IDENTITY_FILE"
+	case sharedConstants.EncryptionAgeX25519:
+		selectedRaw, selectedName = args.X25519Raw, "AGE_X25519_IDENTITY_FILE"
+	default:
+		return "", fmt.Errorf("ENCRYPTION must be age-pq or age-x25519")
+	}
+
+	selectedPath := strings.TrimSpace(selectedRaw)
+	if selectedPath == "" {
+		if args.Required {
+			return "", fmt.Errorf("%s is required", selectedName)
+		}
+		return "", nil
+	}
+
+	if err := ageidentity.Validate(ageidentity.LoadArgs{
+		Profile: args.Encryption,
+		Path:    selectedPath,
+	}); err != nil {
+		return "", fmt.Errorf("%s: %w", selectedName, err)
+	}
+
+	return selectedPath, nil
 }
 
 // splitRecipients splits comma, whitespace, and newline separated recipients.

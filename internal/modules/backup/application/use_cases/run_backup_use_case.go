@@ -12,11 +12,10 @@ import (
 	"io"
 	"time"
 
-	"github.com/PChaparro/postgres-backups/internal/modules/backup/domain/constants"
 	backupDTO "github.com/PChaparro/postgres-backups/internal/modules/backup/domain/dto"
-	"github.com/PChaparro/postgres-backups/internal/modules/backup/domain/entities"
 	backupErrors "github.com/PChaparro/postgres-backups/internal/modules/backup/domain/errors"
 	sharedDefinitions "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
+	domainManifest "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/manifest"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/runid"
 )
 
@@ -32,10 +31,10 @@ type RunBackupUseCase struct {
 
 // NewRunBackupUseCaseArgs holds the boundaries for RunBackupUseCase.
 type NewRunBackupUseCaseArgs struct {
-	// Dumper produces the PostgreSQL dump stream.
+	// Dumper produces the PostgreSQL dump streams.
 	Dumper sharedDefinitions.Dumper
 
-	// Encryptor encrypts the dump stream.
+	// Encryptor encrypts the dump streams.
 	Encryptor sharedDefinitions.Encryptor
 
 	// Store receives the encrypted objects.
@@ -52,14 +51,14 @@ func NewRunBackupUseCase(args NewRunBackupUseCaseArgs) *RunBackupUseCase {
 	}
 }
 
-// Execute performs the dump, encryption, data upload, and manifest commit.
+// Execute performs the dumps, encryption, data uploads, and manifest commit.
 func (useCase *RunBackupUseCase) Execute(
 	ctx context.Context,
 	request backupDTO.RunBackupRequest,
 ) (backupDTO.RunBackupResult, error) {
 	startedAt := useCase.now().UTC()
 	runID := runid.New(startedAt)
-	keys := entities.NewObjectKeys(entities.NewObjectKeysArgs{
+	keys := domainManifest.NewObjectKeys(domainManifest.NewObjectKeysArgs{
 		Prefix: request.Prefix,
 		RunID:  runID,
 	})
@@ -69,75 +68,129 @@ func (useCase *RunBackupUseCase) Execute(
 		Recipients: request.Recipients,
 	})
 	if err != nil {
-		return backupDTO.RunBackupResult{}, fmt.Errorf(
+		return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: fmt.Errorf(
 			"%w: validating recipients: %w",
 			backupErrors.ErrBackupFailed,
 			err,
-		)
+		)})
 	}
 
 	pgDumpVersion, err := useCase.dumper.Version(ctx)
 	if err != nil {
-		return backupDTO.RunBackupResult{}, fmt.Errorf(
+		return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: fmt.Errorf(
 			"%w: reading pg_dump version: %w",
 			backupErrors.ErrBackupFailed,
 			err,
-		)
+		)})
 	}
 
-	dumpStream, err := useCase.dumper.Dump(ctx, sharedDefinitions.DumpRequest{
+	databaseStream, err := useCase.dumper.Dump(ctx, sharedDefinitions.DumpRequest{
 		DatabaseURL: request.DatabaseURL,
 		Compression: request.Compression,
 	})
 	if err != nil {
-		return backupDTO.RunBackupResult{}, fmt.Errorf(
+		return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: fmt.Errorf(
 			"%w: starting pg_dump: %w",
 			backupErrors.ErrBackupFailed,
 			err,
-		)
+		)})
 	}
 
-	databaseResult, err := useCase.streamDatabase(ctx, streamDatabaseArgs{
+	databaseResult, err := useCase.streamObject(ctx, streamObjectArgs{
 		Request:    request,
 		RunID:      runID,
-		Keys:       keys,
-		DumpStream: dumpStream,
+		Key:        keys.Database,
+		Kind:       domainManifest.ObjectKindDatabase,
+		DumpStream: databaseStream,
 	})
 	if err != nil {
-		return backupDTO.RunBackupResult{}, err
+		return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: err})
+	}
+
+	objects := []backupObject{{
+		Key:    keys.Database,
+		Kind:   domainManifest.ObjectKindDatabase,
+		Result: databaseResult,
+	}}
+
+	if request.IncludeGlobals {
+		globalsStream, err := useCase.dumper.DumpGlobals(ctx, sharedDefinitions.DumpGlobalsRequest{
+			DatabaseURL: request.DatabaseURL,
+		})
+		if err != nil {
+			return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: fmt.Errorf(
+				"%w: starting pg_dumpall: %w",
+				backupErrors.ErrBackupFailed,
+				err,
+			)})
+		}
+
+		globalsResult, err := useCase.streamObject(ctx, streamObjectArgs{
+			Request:    request,
+			RunID:      runID,
+			Key:        keys.Globals,
+			Kind:       domainManifest.ObjectKindGlobals,
+			DumpStream: globalsStream,
+		})
+		if err != nil {
+			return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: err})
+		}
+
+		objects = append(objects, backupObject{
+			Key:    keys.Globals,
+			Kind:   domainManifest.ObjectKindGlobals,
+			Result: globalsResult,
+		})
 	}
 
 	manifest := useCase.buildManifest(buildManifestArgs{
 		Request:       request,
-		Keys:          keys,
 		RunID:         runID,
 		CreatedAt:     startedAt,
 		PGDumpVersion: pgDumpVersion,
 		Fingerprints:  fingerprints,
-		Database:      databaseResult,
+		Objects:       objects,
 	})
-	if err := useCase.commitManifest(ctx, commitManifestArgs{
+	committed, err := useCase.commitManifest(ctx, commitManifestArgs{
 		Request:  request,
 		Keys:     keys,
 		Manifest: manifest,
-	}); err != nil {
-		cleanupErr := useCase.cleanup(ctx, cleanupArgs{Keys: keys})
-		return backupDTO.RunBackupResult{}, joinCleanupError(err, cleanupErr)
+	})
+	if err != nil {
+		return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: err})
+	}
+
+	results := make([]backupDTO.BackupObjectResult, 0, len(objects))
+	for _, object := range objects {
+		results = append(results, backupDTO.BackupObjectResult{
+			Kind:           object.Kind,
+			Key:            object.Key,
+			PlaintextSize:  object.Result.plaintextSize,
+			CiphertextSize: object.Result.ciphertextSize,
+		})
 	}
 
 	return backupDTO.RunBackupResult{
 		RunID:          runID,
 		Keys:           keys,
-		PlaintextSize:  databaseResult.plaintextSize,
-		CiphertextSize: databaseResult.ciphertextSize,
+		Objects:        results,
+		ManifestSHA256: committed.sha256,
 		Duration:       useCase.now().Sub(startedAt),
 	}, nil
 }
 
-type databaseUploadResult struct {
+// objectUploadResult contains the measured sizes and digest of one object.
+type objectUploadResult struct {
 	plaintextSize  int64
 	ciphertextSize int64
 	sha256         string
+}
+
+// backupObject associates a manifest entry with its upload result.
+type backupObject struct {
+	Key    string
+	Kind   string
+	Result objectUploadResult
 }
 
 type putOutcome struct {
@@ -145,34 +198,28 @@ type putOutcome struct {
 	err    error
 }
 
-// streamDatabaseArgs holds the inputs for streamDatabase.
-type streamDatabaseArgs struct {
+// streamObjectArgs holds the inputs for streamObject.
+type streamObjectArgs struct {
 	Request    backupDTO.RunBackupRequest
 	RunID      string
-	Keys       entities.ObjectKeys
+	Key        string
+	Kind       string
 	DumpStream sharedDefinitions.DumpStream
 }
 
-// streamDatabase pipes pg_dump through age into the primary object store.
-func (useCase *RunBackupUseCase) streamDatabase(
+// streamObject pipes one dump stream through age into the primary object store.
+func (useCase *RunBackupUseCase) streamObject(
 	ctx context.Context,
-	args streamDatabaseArgs,
-) (result databaseUploadResult, err error) {
+	args streamObjectArgs,
+) (objectUploadResult, error) {
 	reader, writer := io.Pipe()
 	uploadResult := make(chan putOutcome, 1)
 
-	defer func() {
-		if err == nil {
-			return
-		}
-		cleanupErr := useCase.cleanup(ctx, cleanupArgs{Keys: args.Keys})
-		err = joinCleanupError(err, cleanupErr)
-	}()
-
-	go useCase.uploadDatabase(ctx, uploadDatabaseArgs{
+	go useCase.uploadObject(ctx, uploadObjectArgs{
 		Request: args.Request,
 		RunID:   args.RunID,
-		Keys:    args.Keys,
+		Key:     args.Key,
+		Kind:    args.Kind,
 		Reader:  reader,
 		Result:  uploadResult,
 	})
@@ -189,9 +236,10 @@ func (useCase *RunBackupUseCase) streamDatabase(
 			Writer:     writer,
 		})
 		<-uploadResult
-		return databaseUploadResult{}, fmt.Errorf(
-			"%w: starting encryption: %w",
+		return objectUploadResult{}, fmt.Errorf(
+			"%w: starting %s encryption: %w",
 			backupErrors.ErrBackupFailed,
+			args.Kind,
 			err,
 		)
 	}
@@ -210,9 +258,10 @@ func (useCase *RunBackupUseCase) streamDatabase(
 			EncryptedWriter: encryptedWriter,
 		})
 		<-uploadResult
-		return databaseUploadResult{}, fmt.Errorf(
-			"%w: streaming dump: %w",
+		return objectUploadResult{}, fmt.Errorf(
+			"%w: streaming %s dump: %w",
 			backupErrors.ErrBackupFailed,
+			args.Kind,
 			copyErr,
 		)
 	}
@@ -224,9 +273,10 @@ func (useCase *RunBackupUseCase) streamDatabase(
 			Writer:     writer,
 		})
 		<-uploadResult
-		return databaseUploadResult{}, fmt.Errorf(
-			"%w: closing encryption: %w",
+		return objectUploadResult{}, fmt.Errorf(
+			"%w: closing %s encryption: %w",
 			backupErrors.ErrBackupFailed,
+			args.Kind,
 			err,
 		)
 	}
@@ -238,9 +288,10 @@ func (useCase *RunBackupUseCase) streamDatabase(
 			Writer:     writer,
 		})
 		<-uploadResult
-		return databaseUploadResult{}, fmt.Errorf(
-			"%w: closing upload stream: %w",
+		return objectUploadResult{}, fmt.Errorf(
+			"%w: closing %s upload stream: %w",
 			backupErrors.ErrBackupFailed,
+			args.Kind,
 			err,
 		)
 	}
@@ -248,52 +299,60 @@ func (useCase *RunBackupUseCase) streamDatabase(
 	upload := <-uploadResult
 	if upload.err != nil {
 		_ = args.DumpStream.Close()
-		return databaseUploadResult{}, fmt.Errorf(
-			"%w: uploading dump: %w",
+		return objectUploadResult{}, fmt.Errorf(
+			"%w: uploading %s object: %w",
 			backupErrors.ErrBackupFailed,
+			args.Kind,
 			upload.err,
 		)
 	}
 
 	if err := args.DumpStream.Wait(); err != nil {
-		return databaseUploadResult{}, fmt.Errorf(
-			"%w: pg_dump failed: %w",
+		return objectUploadResult{}, fmt.Errorf(
+			"%w: %s dump failed: %w",
 			backupErrors.ErrBackupFailed,
+			args.Kind,
 			err,
 		)
 	}
 
-	return databaseUploadResult{
+	return objectUploadResult{
 		plaintextSize:  counter.written,
 		ciphertextSize: upload.result.Size,
 		sha256:         hex.EncodeToString(hash.Sum(nil)),
 	}, nil
 }
 
-// uploadDatabaseArgs holds the inputs for uploadDatabase.
-type uploadDatabaseArgs struct {
+// uploadObjectArgs holds the inputs for uploadObject.
+type uploadObjectArgs struct {
 	Request backupDTO.RunBackupRequest
 	RunID   string
-	Keys    entities.ObjectKeys
+	Key     string
+	Kind    string
 	Reader  io.Reader
 	Result  chan<- putOutcome
 }
 
-// uploadDatabase uploads the encrypted stream and closes the read side on error
+// uploadObject uploads the encrypted stream and closes the read side on error
 // so a stalled writer cannot deadlock the backup.
-func (useCase *RunBackupUseCase) uploadDatabase(
+func (useCase *RunBackupUseCase) uploadObject(
 	ctx context.Context,
-	args uploadDatabaseArgs,
+	args uploadObjectArgs,
 ) {
+	metadata := map[string]string{
+		"run-id":       args.RunID,
+		"kind":         args.Kind,
+		"encryption":   string(args.Request.Encryption),
+		"tool-version": args.Request.ToolVersion,
+	}
+	if args.Kind == domainManifest.ObjectKindDatabase {
+		metadata["compression"] = string(args.Request.Compression)
+	}
+
 	upload, err := useCase.store.Put(ctx, sharedDefinitions.PutRequest{
-		Key:  args.Keys.Database,
-		Body: args.Reader,
-		Metadata: map[string]string{
-			"run-id":       args.RunID,
-			"encryption":   string(args.Request.Encryption),
-			"compression":  string(args.Request.Compression),
-			"tool-version": args.Request.ToolVersion,
-		},
+		Key:      args.Key,
+		Body:     args.Reader,
+		Metadata: metadata,
 	})
 	if err != nil {
 		if closer, ok := args.Reader.(io.Closer); ok {
@@ -327,52 +386,62 @@ func (useCase *RunBackupUseCase) abortStream(args abortStreamArgs) {
 // buildManifestArgs holds the inputs for buildManifest.
 type buildManifestArgs struct {
 	Request       backupDTO.RunBackupRequest
-	Keys          entities.ObjectKeys
 	RunID         string
 	CreatedAt     time.Time
 	PGDumpVersion string
 	Fingerprints  []string
-	Database      databaseUploadResult
+	Objects       []backupObject
 }
 
 // buildManifest assembles the encrypted commit metadata.
-func (useCase *RunBackupUseCase) buildManifest(args buildManifestArgs) entities.Manifest {
-	return entities.Manifest{
-		SchemaVersion:         constants.ManifestSchemaVersion,
+func (useCase *RunBackupUseCase) buildManifest(args buildManifestArgs) domainManifest.Manifest {
+	objects := make([]domainManifest.ManifestObject, 0, len(args.Objects))
+	for _, object := range args.Objects {
+		objects = append(objects, domainManifest.ManifestObject{
+			Key:             object.Key,
+			Kind:            object.Kind,
+			PlaintextSize:   object.Result.plaintextSize,
+			CiphertextSize:  object.Result.ciphertextSize,
+			PlaintextSHA256: object.Result.sha256,
+		})
+	}
+
+	return domainManifest.Manifest{
+		SchemaVersion:         domainManifest.SchemaVersion,
 		RunID:                 args.RunID,
 		CreatedAt:             args.CreatedAt,
 		ToolVersion:           args.Request.ToolVersion,
 		PGDumpVersion:         args.PGDumpVersion,
-		DumpFormat:            constants.DumpFormatCustom,
+		DumpFormat:            domainManifest.DumpFormatCustom,
 		Compression:           args.Request.Compression,
 		Encryption:            args.Request.Encryption,
 		RecipientFingerprints: args.Fingerprints,
-		Objects: []entities.ManifestObject{{
-			Key:             args.Keys.Database,
-			Kind:            constants.ObjectKindDatabase,
-			PlaintextSize:   args.Database.plaintextSize,
-			CiphertextSize:  args.Database.ciphertextSize,
-			PlaintextSHA256: args.Database.sha256,
-		}},
+		Objects:               objects,
 	}
 }
 
 // commitManifestArgs holds the inputs for commitManifest.
 type commitManifestArgs struct {
 	Request  backupDTO.RunBackupRequest
-	Keys     entities.ObjectKeys
-	Manifest entities.Manifest
+	Keys     domainManifest.ObjectKeys
+	Manifest domainManifest.Manifest
+}
+
+// manifestCommitResult reports the plaintext manifest digest.
+type manifestCommitResult struct {
+	sha256 string
 }
 
 // commitManifest encrypts and uploads the manifest as the final commit marker.
 func (useCase *RunBackupUseCase) commitManifest(
 	ctx context.Context,
 	args commitManifestArgs,
-) error {
+) (manifestCommitResult, error) {
 	payload, err := json.Marshal(args.Manifest)
 	if err != nil {
-		return fmt.Errorf("%w: encoding manifest: %w", backupErrors.ErrManifestCommit, err)
+		return manifestCommitResult{}, fmt.Errorf("%w: encoding manifest: %w", backupErrors.ErrManifestCommit, err)
 	}
+	manifestDigest := sha256.Sum256(payload)
 
 	var encrypted bytes.Buffer
 	writer, err := useCase.encryptor.Encrypt(ctx, sharedDefinitions.EncryptRequest{
@@ -381,14 +450,14 @@ func (useCase *RunBackupUseCase) commitManifest(
 		Destination: &encrypted,
 	})
 	if err != nil {
-		return fmt.Errorf("%w: starting manifest encryption: %w", backupErrors.ErrManifestCommit, err)
+		return manifestCommitResult{}, fmt.Errorf("%w: starting manifest encryption: %w", backupErrors.ErrManifestCommit, err)
 	}
 	if _, err := writer.Write(payload); err != nil {
 		_ = writer.Close()
-		return fmt.Errorf("%w: encrypting manifest: %w", backupErrors.ErrManifestCommit, err)
+		return manifestCommitResult{}, fmt.Errorf("%w: encrypting manifest: %w", backupErrors.ErrManifestCommit, err)
 	}
 	if err := writer.Close(); err != nil {
-		return fmt.Errorf("%w: closing manifest encryption: %w", backupErrors.ErrManifestCommit, err)
+		return manifestCommitResult{}, fmt.Errorf("%w: closing manifest encryption: %w", backupErrors.ErrManifestCommit, err)
 	}
 
 	_, err = useCase.store.Put(ctx, sharedDefinitions.PutRequest{
@@ -396,45 +465,75 @@ func (useCase *RunBackupUseCase) commitManifest(
 		Body: bytes.NewReader(encrypted.Bytes()),
 		Metadata: map[string]string{
 			"run-id":     args.Manifest.RunID,
+			"kind":       domainManifest.ObjectKindManifest,
 			"encryption": string(args.Manifest.Encryption),
 		},
 	})
 	if err != nil {
-		return fmt.Errorf("%w: uploading manifest: %w", backupErrors.ErrManifestCommit, err)
+		return manifestCommitResult{}, fmt.Errorf("%w: uploading manifest: %w", backupErrors.ErrManifestCommit, err)
 	}
 
-	return nil
+	return manifestCommitResult{sha256: hex.EncodeToString(manifestDigest[:])}, nil
 }
 
 // cleanupArgs holds the exact keys created by a failed run.
 type cleanupArgs struct {
-	Keys entities.ObjectKeys
+	Keys []string
 }
 
-// cleanup removes the exact keys created by a failed run and reports any
-// cleanup failures.
+// cleanup removes the exact keys created by a failed run and reports cleanup
+// failures. Deletes are idempotent, so keys that were never committed are safe.
 func (useCase *RunBackupUseCase) cleanup(ctx context.Context, args cleanupArgs) error {
 	cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 
 	var failures []error
-	if err := useCase.store.Delete(cleanupContext, sharedDefinitions.DeleteRequest{Key: args.Keys.Manifest}); err != nil {
-		failures = append(failures, fmt.Errorf("delete manifest %q: %w", args.Keys.Manifest, err))
-	}
-	if err := useCase.store.Delete(cleanupContext, sharedDefinitions.DeleteRequest{Key: args.Keys.Database}); err != nil {
-		failures = append(failures, fmt.Errorf("delete database object %q: %w", args.Keys.Database, err))
+	for _, key := range args.Keys {
+		if key == "" {
+			continue
+		}
+		if err := useCase.store.Delete(cleanupContext, sharedDefinitions.DeleteRequest{Key: key}); err != nil {
+			failures = append(failures, fmt.Errorf("delete %q: %w", key, err))
+		}
 	}
 
 	return errors.Join(failures...)
 }
 
+// cleanupFailure preserves a backup failure and reports cleanup problems.
+type cleanupFailureArgs struct {
+	Context context.Context
+	Keys    domainManifest.ObjectKeys
+	Err     error
+}
+
+func (useCase *RunBackupUseCase) cleanupFailure(
+	args cleanupFailureArgs,
+) (backupDTO.RunBackupResult, error) {
+	cleanupErr := useCase.cleanup(args.Context, cleanupArgs{Keys: []string{
+		args.Keys.Manifest,
+		args.Keys.Globals,
+		args.Keys.Database,
+	}})
+
+	return backupDTO.RunBackupResult{}, joinCleanupError(joinCleanupErrorArgs{
+		Err:        args.Err,
+		CleanupErr: cleanupErr,
+	})
+}
+
 // joinCleanupError preserves the original failure and adds cleanup context.
-func joinCleanupError(err error, cleanupErr error) error {
-	if cleanupErr == nil {
-		return err
+type joinCleanupErrorArgs struct {
+	Err        error
+	CleanupErr error
+}
+
+func joinCleanupError(args joinCleanupErrorArgs) error {
+	if args.CleanupErr == nil {
+		return args.Err
 	}
 
-	return errors.Join(err, fmt.Errorf("cleaning up partial backup: %w", cleanupErr))
+	return errors.Join(args.Err, fmt.Errorf("cleaning up partial backup: %w", args.CleanupErr))
 }
 
 // countingWriter counts plaintext bytes written to it.

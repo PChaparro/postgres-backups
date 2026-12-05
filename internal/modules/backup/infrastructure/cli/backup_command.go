@@ -67,7 +67,14 @@ func runBackup(args runBackupArgs) error {
 		overrides.Compression = &args.Compression
 	}
 
-	cfg, err := config.Load(overrides)
+	cfg, err := config.Load(config.LoadArgs{
+		Requirements: config.Requirements{
+			Backup:     true,
+			Database:   true,
+			Recipients: true,
+		},
+		Overrides: overrides,
+	})
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -108,12 +115,13 @@ func runBackup(args runBackupArgs) error {
 
 	startedAt := time.Now()
 	result, err := useCase.Execute(runContext, backupDTO.RunBackupRequest{
-		DatabaseURL: cfg.DatabaseURL,
-		Compression: cfg.Compression,
-		Encryption:  cfg.Encryption,
-		Recipients:  cfg.Recipients,
-		Prefix:      cfg.Primary.Prefix,
-		ToolVersion: args.Dependencies.Version,
+		DatabaseURL:    cfg.DatabaseURL,
+		Compression:    cfg.Compression,
+		Encryption:     cfg.Encryption,
+		Recipients:     cfg.Recipients,
+		Prefix:         cfg.Primary.Prefix,
+		ToolVersion:    args.Dependencies.Version,
+		IncludeGlobals: cfg.IncludeGlobals,
 	})
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{Code: 2, Err: err})
@@ -125,11 +133,23 @@ func runBackup(args runBackupArgs) error {
 		zap.String("target", cfg.Primary.Name),
 		zap.String("outcome", "committed"),
 		zap.String("run_id", result.RunID),
-		zap.String("object_key", result.Keys.Database),
-		zap.Int64("plaintext_bytes", result.PlaintextSize),
-		zap.Int64("ciphertext_bytes", result.CiphertextSize),
+		zap.String("manifest_sha256", result.ManifestSHA256),
+		zap.Int("objects", len(result.Objects)),
 		zap.Int64("duration_ms", time.Since(startedAt).Milliseconds()),
 	)
+	for _, object := range result.Objects {
+		logger.Info(
+			"backup object committed",
+			zap.String("command", "backup"),
+			zap.String("target", cfg.Primary.Name),
+			zap.String("outcome", "committed"),
+			zap.String("run_id", result.RunID),
+			zap.String("kind", object.Kind),
+			zap.String("object_key", object.Key),
+			zap.Int64("plaintext_bytes", object.PlaintextSize),
+			zap.Int64("ciphertext_bytes", object.CiphertextSize),
+		)
+	}
 
 	return nil
 }

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,11 @@ import (
 
 	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 )
+
+// backupRequirements declares the configuration consumed by the backup command.
+func backupRequirements() Requirements {
+	return Requirements{Backup: true, Database: true, Recipients: true}
+}
 
 const validTargetsJSON = `{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"backups","region":"us-east-1","access_key_id":"access","secret_access_key":"secret"}]}`
 
@@ -50,9 +57,21 @@ func mustX25519Recipient() string {
 	return identity.Recipient().String()
 }
 
+// writeIdentityFile stores identity text in a temporary file with mode 0600.
+func writeIdentityFile(t *testing.T, content string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "identity.txt")
+	if err := os.WriteFile(path, []byte(content+"\n"), 0o600); err != nil {
+		t.Fatalf("writing identity file: %v", err)
+	}
+
+	return path
+}
+
 func TestBuildConfig(t *testing.T) {
 	t.Run("valid configuration", func(t *testing.T) {
-		cfg, err := buildConfig(validRawConfig())
+		cfg, err := buildConfig(buildConfigArgs{Raw: validRawConfig(), Requirements: backupRequirements()})
 		if err != nil {
 			t.Fatalf("buildConfig() error = %v", err)
 		}
@@ -75,7 +94,7 @@ func TestBuildConfig(t *testing.T) {
 		raw := validRawConfig()
 		raw.AgeX25519Raw = testX25519Recipient
 
-		cfg, err := buildConfig(raw)
+		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()})
 		if err != nil {
 			t.Fatalf("buildConfig() error = %v", err)
 		}
@@ -84,6 +103,136 @@ func TestBuildConfig(t *testing.T) {
 		}
 		if !strings.Contains(cfg.Warnings[0], "AGE_X25519_RECIPIENTS") {
 			t.Fatalf("warning = %q, want AGE_X25519_RECIPIENTS", cfg.Warnings[0])
+		}
+	})
+}
+
+func TestBuildConfigIdentity(t *testing.T) {
+	hybridIdentity, err := agecrypto.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatalf("generating hybrid identity: %v", err)
+	}
+	x25519Identity, err := agecrypto.GenerateX25519Identity()
+	if err != nil {
+		t.Fatalf("generating x25519 identity: %v", err)
+	}
+
+	t.Run("loads the selected identity", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.AgePQIdentityFile = writeIdentityFile(t, hybridIdentity.String())
+
+		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}})
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+		if cfg.IdentityFile != raw.AgePQIdentityFile {
+			t.Fatalf("IdentityFile = %q, want %q", cfg.IdentityFile, raw.AgePQIdentityFile)
+		}
+	})
+
+	t.Run("requires an identity", func(t *testing.T) {
+		if _, err := buildConfig(buildConfigArgs{Raw: validRawConfig(), Requirements: Requirements{Identity: true}}); err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+	})
+
+	t.Run("rejects non-private permissions", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.AgePQIdentityFile = writeIdentityFile(t, hybridIdentity.String())
+		if err := os.Chmod(raw.AgePQIdentityFile, 0o644); err != nil {
+			t.Fatalf("changing identity mode: %v", err)
+		}
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}}); err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+	})
+
+	t.Run("rejects an identity from another profile", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.AgePQIdentityFile = writeIdentityFile(t, x25519Identity.String())
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}}); err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+	})
+
+	t.Run("ignores identity settings when not required", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.AgePQIdentityFile = filepath.Join(t.TempDir(), "missing")
+
+		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()})
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+		if cfg.IdentityFile != "" {
+			t.Fatalf("IdentityFile = %q, want empty", cfg.IdentityFile)
+		}
+	})
+
+	t.Run("does not require DATABASE_URL for identity-only commands", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.DatabaseURL = ""
+		raw.AgePQIdentityFile = writeIdentityFile(t, hybridIdentity.String())
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}}); err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+	})
+
+	t.Run("accepts INCLUDE_GLOBALS", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.IncludeGlobals = true
+
+		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()})
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+		if !cfg.IncludeGlobals {
+			t.Fatal("IncludeGlobals = false, want true")
+		}
+	})
+}
+
+func TestBuildConfigRestoreTarget(t *testing.T) {
+	t.Run("loads an explicit target", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.DatabaseURL = ""
+		raw.RestoreDatabaseURL = "postgres://user:password@restore-host:5432/restored"
+
+		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{RestoreTarget: true}})
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+		if cfg.RestoreDatabaseURL != raw.RestoreDatabaseURL {
+			t.Fatalf("RestoreDatabaseURL = %q, want %q", cfg.RestoreDatabaseURL, raw.RestoreDatabaseURL)
+		}
+	})
+
+	t.Run("requires an explicit target", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.DatabaseURL = ""
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{RestoreTarget: true}}); err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+	})
+
+	t.Run("rejects the backup source database", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.RestoreDatabaseURL = raw.DatabaseURL
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{RestoreTarget: true}}); err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+	})
+
+	t.Run("ignores unused restore settings", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.RestoreDatabaseURL = "not-a-url"
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()}); err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
 		}
 	})
 }
@@ -139,7 +288,7 @@ func TestValidateDatabaseURL(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateDatabaseURL(test.raw)
+			err := validateDatabaseURL(validateDatabaseURLArgs{Setting: "DATABASE_URL", Raw: test.raw})
 			if test.wantErr && err == nil {
 				t.Fatal("validateDatabaseURL() error = nil, want an error")
 			}
@@ -402,5 +551,67 @@ func TestValidateLogSettings(t *testing.T) {
 	}
 	if _, err := validateLogFormat("xml"); err == nil {
 		t.Fatal("validateLogFormat() error = nil, want an error")
+	}
+}
+
+func TestBuildConfigValidatesBackupSettingsOnly(t *testing.T) {
+	raw := validRawConfig()
+	raw.Compression = "lz4"
+	raw.IncludeGlobals = true
+
+	cfg, err := buildConfig(buildConfigArgs{
+		Raw:          raw,
+		Requirements: Requirements{},
+	})
+	if err != nil {
+		t.Fatalf("buildConfig() error = %v", err)
+	}
+	if cfg.Compression != "" {
+		t.Fatalf("Compression = %q, want empty for recovery", cfg.Compression)
+	}
+	if cfg.IncludeGlobals {
+		t.Fatal("IncludeGlobals = true, want false for recovery")
+	}
+
+	if _, err := buildConfig(buildConfigArgs{
+		Raw:          raw,
+		Requirements: backupRequirements(),
+	}); err == nil {
+		t.Fatal("buildConfig() error = nil, want backup compression error")
+	}
+}
+
+func TestBuildConfigManifestTrust(t *testing.T) {
+	raw := validRawConfig()
+	raw.TrustedManifestSHA256 = strings.Repeat("a", 64)
+	raw.AllowUntrustedManifest = true
+
+	cfg, err := buildConfig(buildConfigArgs{
+		Raw:          raw,
+		Requirements: Requirements{},
+	})
+	if err != nil {
+		t.Fatalf("buildConfig() error = %v", err)
+	}
+	if cfg.TrustedManifestSHA256 != raw.TrustedManifestSHA256 {
+		t.Fatalf("TrustedManifestSHA256 = %q, want %q", cfg.TrustedManifestSHA256, raw.TrustedManifestSHA256)
+	}
+	if !cfg.AllowUntrustedManifest {
+		t.Fatal("AllowUntrustedManifest = false, want true")
+	}
+
+	raw.TrustedManifestSHA256 = strings.Repeat("A", 64)
+	if _, err := buildConfig(buildConfigArgs{
+		Raw:          raw,
+		Requirements: Requirements{},
+	}); err != nil {
+		t.Fatalf("buildConfig() rejected environment digest before CLI override: %v", err)
+	}
+
+	if _, err := buildConfig(buildConfigArgs{
+		Raw:          raw,
+		Requirements: backupRequirements(),
+	}); err != nil {
+		t.Fatalf("buildConfig() ignored backup-only trust error: %v", err)
 	}
 }
