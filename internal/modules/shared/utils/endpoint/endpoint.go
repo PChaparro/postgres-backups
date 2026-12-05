@@ -1,0 +1,48 @@
+// Package endpoint validates S3-compatible endpoint URLs.
+package endpoint
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"strconv"
+)
+
+// Validate accepts only origin-style HTTP(S) endpoints. Empty values are
+// allowed because they mean the provider's default endpoint.
+func Validate(raw string) error {
+	if raw == "" {
+		return nil
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("must be a valid URL")
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return errors.New("must use the http or https scheme")
+	}
+	if parsed.User != nil {
+		return errors.New("must not contain user information")
+	}
+	if parsed.Hostname() == "" {
+		return errors.New("must include a host")
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery {
+		return errors.New("must not contain a query string")
+	}
+	if parsed.Fragment != "" {
+		return errors.New("must not contain a fragment")
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return errors.New("must not contain a path")
+	}
+	if port := parsed.Port(); port != "" {
+		number, err := strconv.Atoi(port)
+		if err != nil || number < 1 || number > 65535 {
+			return fmt.Errorf("port %q is invalid", port)
+		}
+	}
+
+	return nil
+}
