@@ -29,10 +29,19 @@ type DumpStream interface {
 	Close() error
 }
 
+// DumpGlobalsRequest describes one PostgreSQL globals dump.
+type DumpGlobalsRequest struct {
+	// DatabaseURL is the PostgreSQL connection URL.
+	DatabaseURL string
+}
+
 // Dumper creates PostgreSQL custom-format dumps.
 type Dumper interface {
 	// Dump starts a dump and returns its stream.
 	Dump(ctx context.Context, request DumpRequest) (DumpStream, error)
+
+	// DumpGlobals starts a roles and tablespaces dump and returns its stream.
+	DumpGlobals(ctx context.Context, request DumpGlobalsRequest) (DumpStream, error)
 
 	// Version returns the pg_dump version string.
 	Version(ctx context.Context) (string, error)

@@ -47,9 +47,48 @@ func (d *Dumper) Dump(ctx context.Context, request definitions.DumpRequest) (def
 		return nil, err
 	}
 
-	stream, err := startDump(ctx, startDumpArgs{
+	stream, err := startProcess(ctx, startProcessArgs{
+		settings: settings,
+		program:  "pg_dump",
+		arguments: []string{
+			"--format=custom",
+			"--no-password",
+			"--compress=" + compression,
+		},
+		passfilePath: passfilePath,
+	})
+	if err != nil {
+		_ = os.Remove(passfilePath)
+		return nil, err
+	}
+
+	return stream, nil
+}
+
+// DumpGlobals starts a pg_dumpall globals-only process and returns its output
+// stream.
+func (d *Dumper) DumpGlobals(
+	ctx context.Context,
+	request definitions.DumpGlobalsRequest,
+) (definitions.DumpStream, error) {
+	settings, err := parseDatabaseURL(request.DatabaseURL)
+	if err != nil {
+		return nil, err
+	}
+
+	// pg_dumpall chooses its own maintenance database, so the pgpass entry must
+	// match any database while still binding to the configured host, port, and user.
+	passfileSettings := settings
+	passfileSettings.database = "*"
+	passfilePath, err := createPassfile(passfileSettings)
+	if err != nil {
+		return nil, err
+	}
+
+	stream, err := startProcess(ctx, startProcessArgs{
 		settings:     settings,
-		compression:  compression,
+		program:      "pg_dumpall",
+		arguments:    []string{"--globals-only", "--no-password"},
 		passfilePath: passfilePath,
 	})
 	if err != nil {
@@ -70,20 +109,17 @@ func (d *Dumper) Version(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-// startDumpArgs describes one pg_dump process launch.
-type startDumpArgs struct {
+// startProcessArgs describes one PostgreSQL tool process launch.
+type startProcessArgs struct {
 	settings     connectionSettings
-	compression  string
+	program      string
+	arguments    []string
 	passfilePath string
 }
 
-// startDump launches pg_dump and returns its stream.
-func startDump(ctx context.Context, args startDumpArgs) (*dumpStream, error) {
-	cmd := exec.CommandContext(ctx, "pg_dump",
-		"--format=custom",
-		"--no-password",
-		"--compress="+args.compression,
-	)
+// startProcess launches a PostgreSQL tool and returns its stream.
+func startProcess(ctx context.Context, args startProcessArgs) (*dumpStream, error) {
+	cmd := exec.CommandContext(ctx, args.program, args.arguments...)
 	cmd.Env = buildChildEnv(buildChildEnvArgs{
 		parent:       os.Environ(),
 		settings:     args.settings,
@@ -92,7 +128,7 @@ func startDump(ctx context.Context, args startDumpArgs) (*dumpStream, error) {
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("create pg_dump stdout pipe: %w", err)
+		return nil, fmt.Errorf("create %s stdout pipe: %w", args.program, err)
 	}
 
 	stderr := newLimitedBuffer(stderrLimit)
@@ -100,10 +136,11 @@ func startDump(ctx context.Context, args startDumpArgs) (*dumpStream, error) {
 
 	if err := cmd.Start(); err != nil {
 		_ = stdout.Close()
-		return nil, fmt.Errorf("start pg_dump: %w", err)
+		return nil, fmt.Errorf("start %s: %w", args.program, err)
 	}
 
 	return &dumpStream{
+		program:      args.program,
 		cmd:          cmd,
 		reader:       stdout,
 		stderr:       stderr,
@@ -111,8 +148,9 @@ func startDump(ctx context.Context, args startDumpArgs) (*dumpStream, error) {
 	}, nil
 }
 
-// dumpStream exposes one running pg_dump process.
+// dumpStream exposes one running PostgreSQL tool process.
 type dumpStream struct {
+	program      string
 	cmd          *exec.Cmd
 	reader       io.Reader
 	stderr       *limitedBuffer
@@ -151,8 +189,9 @@ func (s *dumpStream) waitForProcess() error {
 	}
 
 	waitErr := waitError(waitErrorArgs{
-		err:    err,
-		stderr: s.stderr.String(),
+		program: s.program,
+		err:     err,
+		stderr:  s.stderr.String(),
 	})
 	if removeErr != nil {
 		return errors.Join(waitErr, fmt.Errorf("remove pgpass file: %w", removeErr))
@@ -195,20 +234,21 @@ func (s *dumpStream) removePassfile() error {
 	return err
 }
 
-// waitErrorArgs describes one pg_dump failure message.
+// waitErrorArgs describes one PostgreSQL tool failure message.
 type waitErrorArgs struct {
-	err    error
-	stderr string
+	program string
+	err     error
+	stderr  string
 }
 
-// waitError returns a pg_dump failure error that includes captured stderr.
+// waitError returns a tool failure error that includes captured stderr.
 func waitError(args waitErrorArgs) error {
 	stderr := strings.TrimSpace(args.stderr)
 	if stderr == "" {
-		return fmt.Errorf("pg_dump failed: %w", args.err)
+		return fmt.Errorf("%s failed: %w", args.program, args.err)
 	}
 
-	return fmt.Errorf("pg_dump failed: %w: %s", args.err, stderr)
+	return fmt.Errorf("%s failed: %w: %s", args.program, args.err, stderr)
 }
 
 // limitedBuffer keeps at most max bytes and records whether output was truncated.

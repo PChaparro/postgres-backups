@@ -33,3 +33,36 @@ func TestNewIsUnique(t *testing.T) {
 		seen[id] = struct{}{}
 	}
 }
+
+func TestValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		id      string
+		wantErr bool
+	}{
+		{name: "generated", id: New(time.Date(2026, time.December, 5, 8, 30, 0, 0, time.UTC))},
+		{name: "fixed", id: "20261205T030000Z-a1b2c3d4"},
+		{name: "empty", id: "", wantErr: true},
+		{name: "missing suffix", id: "20261205T030000Z", wantErr: true},
+		{name: "wrong separator", id: "20261205T030000Z_a1b2c3d4", wantErr: true},
+		{name: "uppercase suffix", id: "20261205T030000Z-A1B2C3D4", wantErr: true},
+		{name: "non hexadecimal suffix", id: "20261205T030000Z-zzzzzzzz", wantErr: true},
+		{name: "short suffix", id: "20261205T030000Z-a1b2c3d", wantErr: true},
+		{name: "long suffix", id: "20261205T030000Z-a1b2c3d4e", wantErr: true},
+		{name: "invalid month", id: "20261305T030000Z-a1b2c3d4", wantErr: true},
+		{name: "invalid time", id: "20261205T250000Z-a1b2c3d4", wantErr: true},
+		{name: "missing timezone", id: "20261205T030000-a1b2c3d4", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := Validate(test.id)
+			if test.wantErr && err == nil {
+				t.Fatal("Validate() error = nil, want an error")
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("Validate() error = %v", err)
+			}
+		})
+	}
+}

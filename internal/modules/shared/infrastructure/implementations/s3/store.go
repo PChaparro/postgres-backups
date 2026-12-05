@@ -15,6 +15,7 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
+	sharedErrors "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/errors"
 )
 
 // abortTimeout bounds multipart cleanup after the operation context ends.
@@ -94,11 +95,51 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 		ContentType: aws.String(contentType),
 	}
 
-	if _, err := s.uploader.UploadObject(ctx, input); err != nil {
+	output, err := s.uploader.UploadObject(ctx, input)
+	if err != nil {
 		return definitions.PutResult{}, fmt.Errorf("s3: upload %q: %w", request.Key, err)
 	}
 
-	return definitions.PutResult{Size: body.count}, nil
+	// ContentLength reports the object size measured by the transfer manager,
+	// which remains correct when a multipart upload retries part reads.
+	size := body.count
+	if output.ContentLength != nil {
+		size = *output.ContentLength
+	}
+
+	return definitions.PutResult{Size: size}, nil
+}
+
+// Get downloads one object. A missing key is reported as
+// sharedErrors.ErrObjectNotFound.
+func (s *Store) Get(ctx context.Context, request definitions.GetRequest) (definitions.GetResult, error) {
+	if err := ctx.Err(); err != nil {
+		return definitions.GetResult{}, err
+	}
+	if strings.TrimSpace(request.Key) == "" {
+		return definitions.GetResult{}, errors.New("s3: object key is required")
+	}
+
+	output, err := s.client.GetObject(ctx, &awss3.GetObjectInput{
+		Bucket: aws.String(s.bucket),
+		Key:    aws.String(request.Key),
+	})
+	if err != nil {
+		if isNotFound(err) {
+			return definitions.GetResult{}, fmt.Errorf("s3: get %q: %w", request.Key, sharedErrors.ErrObjectNotFound)
+		}
+		return definitions.GetResult{}, fmt.Errorf("s3: get %q: %w", request.Key, err)
+	}
+
+	size := int64(-1)
+	if output.ContentLength != nil {
+		size = *output.ContentLength
+	}
+
+	return definitions.GetResult{
+		Body: output.Body,
+		Size: size,
+	}, nil
 }
 
 // Delete removes one object. S3 deletes are idempotent, so a missing key is not
@@ -120,6 +161,25 @@ func (s *Store) Delete(ctx context.Context, request definitions.DeleteRequest) e
 	}
 
 	return nil
+}
+
+// isNotFound reports whether err represents a missing S3 object.
+func isNotFound(err error) bool {
+	var apiError interface {
+		ErrorCode() string
+	}
+	if errors.As(err, &apiError) {
+		switch apiError.ErrorCode() {
+		case "NoSuchKey", "NotFound":
+			return true
+		}
+	}
+
+	var statusError interface {
+		HTTPStatusCode() int
+	}
+
+	return errors.As(err, &statusError) && statusError.HTTPStatusCode() == 404
 }
 
 // countingReader counts bytes read from the wrapped reader and stops once the

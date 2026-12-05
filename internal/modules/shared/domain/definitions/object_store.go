@@ -32,10 +32,28 @@ type DeleteRequest struct {
 	Key string
 }
 
+// GetRequest identifies one object to download.
+type GetRequest struct {
+	// Key is the complete object key.
+	Key string
+}
+
+// GetResult exposes one downloaded object.
+type GetResult struct {
+	// Body is the object content stream owned by the caller.
+	Body io.ReadCloser
+
+	// Size is the object size reported by the store, or -1 when unknown.
+	Size int64
+}
+
 // ObjectStore stores encrypted backup objects.
 type ObjectStore interface {
 	// Put uploads one object.
 	Put(ctx context.Context, request PutRequest) (PutResult, error)
+
+	// Get downloads one object.
+	Get(ctx context.Context, request GetRequest) (GetResult, error)
 
 	// Delete removes one object.
 	Delete(ctx context.Context, request DeleteRequest) error
