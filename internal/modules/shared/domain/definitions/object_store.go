@@ -47,6 +47,51 @@ type GetResult struct {
 	Size int64
 }
 
+// StatRequest identifies one object to inspect.
+type StatRequest struct {
+	// Key is the complete object key.
+	Key string
+}
+
+// StatResult reports one object's metadata.
+type StatResult struct {
+	// Size is the stored object size.
+	Size int64
+}
+
+// ListRequest describes one page of a prefix listing.
+type ListRequest struct {
+	// Prefix limits the listing to keys with this prefix.
+	Prefix string
+
+	// StartAfter skips keys that are not lexicographically greater.
+	StartAfter string
+
+	// Token continues a previous listing when non-empty.
+	Token string
+
+	// MaxKeys bounds the page size; zero uses the store default.
+	MaxKeys int32
+}
+
+// ListedObject describes one object returned by List.
+type ListedObject struct {
+	// Key is the complete object key.
+	Key string
+
+	// Size is the stored object size.
+	Size int64
+}
+
+// ListResult reports one page of a prefix listing.
+type ListResult struct {
+	// Objects contains the keys in ascending lexicographic order.
+	Objects []ListedObject
+
+	// NextToken continues the listing when non-empty.
+	NextToken string
+}
+
 // ObjectStore stores encrypted backup objects.
 type ObjectStore interface {
 	// Put uploads one object.
@@ -54,6 +99,12 @@ type ObjectStore interface {
 
 	// Get downloads one object.
 	Get(ctx context.Context, request GetRequest) (GetResult, error)
+
+	// Stat reports one object's metadata without downloading it.
+	Stat(ctx context.Context, request StatRequest) (StatResult, error)
+
+	// List returns one page of objects under a prefix.
+	List(ctx context.Context, request ListRequest) (ListResult, error)
 
 	// Delete removes one object.
 	Delete(ctx context.Context, request DeleteRequest) error
