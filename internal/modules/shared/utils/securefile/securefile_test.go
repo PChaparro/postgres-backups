@@ -14,8 +14,10 @@ func TestCreateTemp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTemp() error = %v", err)
 	}
-	defer os.Remove(file.Name())
-	defer file.Close()
+	defer func() {
+		_ = os.Remove(file.Name())
+		_ = file.Close()
+	}()
 
 	info, err := file.Stat()
 	if err != nil {

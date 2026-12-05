@@ -43,7 +43,7 @@ func Load(args LoadArgs) ([]agecrypto.Identity, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open identity file: %w", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 
 	identities, err := agecrypto.ParseIdentities(file)
 	if err != nil {
