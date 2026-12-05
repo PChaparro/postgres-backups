@@ -336,12 +336,17 @@ func TestValidateTargets(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		targets []StorageTarget
-		wantErr bool
+		name         string
+		targets      []StorageTarget
+		wantReplicas int
+		wantErr      bool
 	}{
 		{name: "one primary", targets: []StorageTarget{primary}},
-		{name: "replica rejected", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "one replica", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
+		{name: "two replicas", targets: []StorageTarget{primary, {Name: "replica-a", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}, {Name: "replica-b", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b2", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 2},
+		{name: "same destination as primary", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "same normalized destination", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "us-east-1", Endpoint: "https://s3.example/", Prefix: "/prod/app/", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "r", Endpoint: "https://s3.example", Prefix: "prod/app", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "same bucket different prefix", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "us-east-1", Prefix: "prod-a", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "r", Prefix: "prod-b", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
 		{name: "duplicate name", targets: []StorageTarget{primary, primary}, wantErr: true},
 		{name: "no primary", targets: []StorageTarget{{Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
 		{name: "multiple primaries", targets: []StorageTarget{primary, primary}, wantErr: true},
@@ -354,12 +359,15 @@ func TestValidateTargets(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := validateTargets(StorageTargets{Version: StorageTargetsVersion, Targets: test.targets})
+			selection, err := validateTargets(StorageTargets{Version: StorageTargetsVersion, Targets: test.targets})
 			if test.wantErr && err == nil {
 				t.Fatal("validateTargets() error = nil, want an error")
 			}
 			if !test.wantErr && err != nil {
 				t.Fatalf("validateTargets() error = %v", err)
+			}
+			if !test.wantErr && len(selection.Replicas) != test.wantReplicas {
+				t.Fatalf("replicas = %d, want %d", len(selection.Replicas), test.wantReplicas)
 			}
 		})
 	}

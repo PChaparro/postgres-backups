@@ -49,6 +49,7 @@ type Config struct {
 	DatabaseURL            string
 	StorageTargets         StorageTargets
 	Primary                StorageTarget
+	Replicas               []StorageTarget
 	Encryption             sharedConstants.EncryptionProfile
 	Recipients             []string
 	IdentityFile           string
@@ -213,14 +214,17 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 		return nil, err
 	}
 
-	primary, err := validateTargets(targets)
+	selection, err := validateTargets(targets)
 	if err != nil {
 		return nil, err
 	}
 
-	encryption, err := sharedConstants.ParseEncryptionProfile(raw.Encryption)
-	if err != nil {
-		return nil, fmt.Errorf("ENCRYPTION: %w", err)
+	var encryption sharedConstants.EncryptionProfile
+	if requirements.Backup || requirements.Identity {
+		encryption, err = sharedConstants.ParseEncryptionProfile(raw.Encryption)
+		if err != nil {
+			return nil, fmt.Errorf("ENCRYPTION: %w", err)
+		}
 	}
 
 	var recipients []string
@@ -273,7 +277,8 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 		Environment:            environment,
 		DatabaseURL:            raw.DatabaseURL,
 		StorageTargets:         targets,
-		Primary:                primary,
+		Primary:                selection.Primary,
+		Replicas:               selection.Replicas,
 		Encryption:             encryption,
 		Recipients:             recipients,
 		IdentityFile:           identityFile,
@@ -364,40 +369,80 @@ func parseStorageTargets(raw string) (StorageTargets, error) {
 	return targets, nil
 }
 
-// validateTargets validates target fields and returns the single primary.
-func validateTargets(targets StorageTargets) (StorageTarget, error) {
+// TargetSelection is the validated primary and replica configuration.
+type TargetSelection struct {
+	// Primary commits a backup run.
+	Primary StorageTarget
+
+	// Replicas receive copies of committed runs.
+	Replicas []StorageTarget
+}
+
+// validateTargets validates target fields and returns the single primary plus
+// any replicas.
+func validateTargets(targets StorageTargets) (TargetSelection, error) {
 	names := make(map[string]struct{}, len(targets.Targets))
-	var primary *StorageTarget
+	locations := make(map[string]string, len(targets.Targets))
+	var selection TargetSelection
 
 	for index := range targets.Targets {
 		target := &targets.Targets[index]
 
 		if err := validateTarget(*target); err != nil {
-			return StorageTarget{}, err
+			return TargetSelection{}, err
 		}
 		if _, exists := names[target.Name]; exists {
-			return StorageTarget{}, fmt.Errorf("STORAGE_TARGETS contains duplicate target name %q", target.Name)
+			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS contains duplicate target name %q", target.Name)
 		}
 		names[target.Name] = struct{}{}
 
+		location := storageLocation(*target)
+		if other, exists := locations[location]; exists {
+			return TargetSelection{}, fmt.Errorf(
+				"STORAGE_TARGETS targets %q and %q resolve to the same storage location",
+				other,
+				target.Name,
+			)
+		}
+		locations[location] = target.Name
+
 		switch target.Role {
 		case sharedConstants.StorageRolePrimary:
-			if primary != nil {
-				return StorageTarget{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
+			if selection.Primary.Name != "" {
+				return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
 			}
-			primary = target
+			selection.Primary = *target
 		case sharedConstants.StorageRoleReplica:
-			return StorageTarget{}, fmt.Errorf("replica targets are not supported until Phase 3")
+			selection.Replicas = append(selection.Replicas, *target)
 		default:
-			return StorageTarget{}, fmt.Errorf("STORAGE_TARGETS target %q has invalid role %q", target.Name, target.Role)
+			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS target %q has invalid role %q", target.Name, target.Role)
 		}
 	}
 
-	if primary == nil {
-		return StorageTarget{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
+	if selection.Primary.Name == "" {
+		return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
 	}
 
-	return *primary, nil
+	return selection, nil
+}
+
+// storageLocation returns the normalized effective destination of a target.
+func storageLocation(target StorageTarget) string {
+	endpointValue := strings.TrimRight(strings.ToLower(strings.TrimSpace(target.Endpoint)), "/")
+	bucket := strings.TrimSpace(target.Bucket)
+	prefix := strings.Trim(strings.TrimSpace(target.Prefix), "/")
+	if prefix == "." {
+		prefix = ""
+	} else if prefix != "" {
+		prefix = path.Clean(prefix)
+	}
+
+	return strings.Join([]string{
+		string(target.Provider),
+		endpointValue,
+		bucket,
+		prefix,
+	}, "\x00")
 }
 
 // validateTarget checks one target's required fields and provider.
