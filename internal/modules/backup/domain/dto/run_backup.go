@@ -32,6 +32,18 @@ type RunBackupResult struct {
 	RunID          string
 	Keys           domainManifest.ObjectKeys
 	Objects        []BackupObjectResult
+	Replicas       []ReplicaTargetResult
 	ManifestSHA256 string
 	Duration       time.Duration
+}
+
+// HasReplicaFailures reports whether any replica could not be completed.
+func (result RunBackupResult) HasReplicaFailures() bool {
+	for _, replica := range result.Replicas {
+		if replica.Status == ReplicaStatusFailed {
+			return true
+		}
+	}
+
+	return false
 }

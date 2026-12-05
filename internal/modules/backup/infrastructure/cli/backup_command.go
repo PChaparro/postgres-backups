@@ -4,6 +4,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	backupUseCases "github.com/PChaparro/postgres-backups/internal/modules/backup/application/use_cases"
@@ -104,10 +105,27 @@ func runBackup(args runBackupArgs) error {
 		})
 	}
 
+	replicas := make([]backupUseCases.ReplicaTarget, 0, len(cfg.Replicas))
+	for _, target := range cfg.Replicas {
+		replicaStore, err := args.Dependencies.NewStore(target)
+		if err != nil {
+			return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
+				Code: 1,
+				Err:  fmt.Errorf("creating replica store %q: %w", target.Name, err),
+			})
+		}
+		replicas = append(replicas, backupUseCases.ReplicaTarget{
+			Name:   target.Name,
+			Prefix: target.Prefix,
+			Store:  replicaStore,
+		})
+	}
+
 	useCase := backupUseCases.NewRunBackupUseCase(backupUseCases.NewRunBackupUseCaseArgs{
 		Dumper:    args.Dependencies.NewDumper(),
 		Encryptor: args.Dependencies.NewEncryptor(),
 		Store:     store,
+		Replicas:  replicas,
 	})
 
 	runContext, cancel := context.WithTimeout(args.Command.Context(), cfg.RunTimeout)
@@ -149,6 +167,34 @@ func runBackup(args runBackupArgs) error {
 			zap.Int64("plaintext_bytes", object.PlaintextSize),
 			zap.Int64("ciphertext_bytes", object.CiphertextSize),
 		)
+	}
+
+	failedReplicas := make([]string, 0, len(result.Replicas))
+	for _, replica := range result.Replicas {
+		fields := []zap.Field{
+			zap.String("command", "backup"),
+			zap.String("target", replica.Target),
+			zap.String("run_id", result.RunID),
+			zap.String("outcome", replica.Status),
+			zap.Int("objects", len(replica.ObjectsCopied)),
+			zap.Int64("bytes", replica.BytesCopied),
+		}
+		if replica.Status == backupDTO.ReplicaStatusFailed {
+			failedReplicas = append(failedReplicas, replica.Target)
+			logger.Error("backup replica failed", append(fields, zap.String("error", replica.Error))...)
+			continue
+		}
+		logger.Info("backup replica committed", fields...)
+	}
+	if len(failedReplicas) > 0 {
+		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
+			Code: 3,
+			Err: fmt.Errorf(
+				"backup committed to primary %q but replica targets failed: %s",
+				cfg.Primary.Name,
+				strings.Join(failedReplicas, ", "),
+			),
+		})
 	}
 
 	return nil

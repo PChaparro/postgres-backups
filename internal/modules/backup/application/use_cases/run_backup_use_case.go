@@ -26,6 +26,7 @@ type RunBackupUseCase struct {
 	dumper    sharedDefinitions.Dumper
 	encryptor sharedDefinitions.Encryptor
 	store     sharedDefinitions.ObjectStore
+	replicas  []ReplicaTarget
 	now       func() time.Time
 }
 
@@ -39,6 +40,9 @@ type NewRunBackupUseCaseArgs struct {
 
 	// Store receives the encrypted objects.
 	Store sharedDefinitions.ObjectStore
+
+	// Replicas receive copies after the primary manifest is committed.
+	Replicas []ReplicaTarget
 }
 
 // NewRunBackupUseCase builds a backup use case from its boundaries.
@@ -47,6 +51,7 @@ func NewRunBackupUseCase(args NewRunBackupUseCaseArgs) *RunBackupUseCase {
 		dumper:    args.Dumper,
 		encryptor: args.Encryptor,
 		store:     args.Store,
+		replicas:  args.Replicas,
 		now:       time.Now,
 	}
 }
@@ -160,6 +165,11 @@ func (useCase *RunBackupUseCase) Execute(
 		return useCase.cleanupFailure(cleanupFailureArgs{Context: ctx, Keys: keys, Err: err})
 	}
 
+	replicaResults := useCase.replicateReplicas(ctx, replicateReplicasArgs{
+		Request: request,
+		RunID:   runID,
+	})
+
 	results := make([]backupDTO.BackupObjectResult, 0, len(objects))
 	for _, object := range objects {
 		results = append(results, backupDTO.BackupObjectResult{
@@ -174,9 +184,49 @@ func (useCase *RunBackupUseCase) Execute(
 		RunID:          runID,
 		Keys:           keys,
 		Objects:        results,
+		Replicas:       replicaResults,
 		ManifestSHA256: committed.sha256,
 		Duration:       useCase.now().Sub(startedAt),
 	}, nil
+}
+
+// replicateReplicasArgs holds the inputs for replicateReplicas.
+type replicateReplicasArgs struct {
+	Request backupDTO.RunBackupRequest
+	RunID   string
+}
+
+// replicateReplicas copies a committed run to every replica and converts a
+// top-level failure into per-target failures so the primary stays committed.
+func (useCase *RunBackupUseCase) replicateReplicas(
+	ctx context.Context,
+	args replicateReplicasArgs,
+) []backupDTO.ReplicaTargetResult {
+	if len(useCase.replicas) == 0 {
+		return nil
+	}
+
+	result, err := ReplicateRun(ctx, ReplicateRunArgs{
+		RunID:        args.RunID,
+		SourcePrefix: args.Request.Prefix,
+		Source:       useCase.store,
+		Targets:      useCase.replicas,
+		Concurrency:  defaultReplicaConcurrency,
+	})
+	if err == nil {
+		return result.Targets
+	}
+
+	failed := make([]backupDTO.ReplicaTargetResult, 0, len(useCase.replicas))
+	for _, target := range useCase.replicas {
+		failed = append(failed, backupDTO.ReplicaTargetResult{
+			Target: target.Name,
+			Status: backupDTO.ReplicaStatusFailed,
+			Error:  err.Error(),
+		})
+	}
+
+	return failed
 }
 
 // objectUploadResult contains the measured sizes and digest of one object.
