@@ -28,6 +28,9 @@ type Options struct {
 
 	// Format is the output encoding.
 	Format domainConstants.LogFormat
+
+	// StderrOnly routes every entry to stderr so stdout stays machine-readable.
+	StderrOnly bool
 }
 
 // Configure initializes the singleton logger with the requested options.
@@ -44,7 +47,11 @@ func Configure(options Options) error {
 
 	initialized := false
 	once.Do(func() {
-		instance = &Logger{zapLogger: buildLogger(zapLevel, encoder)}
+		instance = &Logger{zapLogger: buildLogger(loggerBuildArgs{
+			Level:      zapLevel,
+			Encoder:    encoder,
+			StderrOnly: options.StderrOnly,
+		})}
 		initialized = true
 	})
 	if !initialized {
@@ -61,24 +68,49 @@ func GetLogger() *Logger {
 		if err != nil {
 			panic("failed to initialize logger: " + err.Error())
 		}
-		instance = &Logger{zapLogger: buildLogger(zapcore.InfoLevel, encoder)}
+		instance = &Logger{zapLogger: buildLogger(loggerBuildArgs{
+			Level:   zapcore.InfoLevel,
+			Encoder: encoder,
+		})}
 	})
 
 	return instance
 }
 
-// buildLogger routes non-error entries to stdout and error entries to stderr.
-func buildLogger(level zapcore.Level, encoder zapcore.Encoder) *zap.Logger {
-	standardLevel := zap.LevelEnablerFunc(func(candidate zapcore.Level) bool {
-		return candidate >= level && candidate < zapcore.ErrorLevel
-	})
-	errorLevel := zap.LevelEnablerFunc(func(candidate zapcore.Level) bool {
-		return candidate >= level && candidate >= zapcore.ErrorLevel
-	})
-	core := zapcore.NewTee(
-		zapcore.NewCore(encoder, zapcore.Lock(os.Stdout), standardLevel),
-		zapcore.NewCore(encoder, zapcore.Lock(os.Stderr), errorLevel),
-	)
+// loggerBuildArgs holds the inputs for buildLogger.
+type loggerBuildArgs struct {
+	Level      zapcore.Level
+	Encoder    zapcore.Encoder
+	StderrOnly bool
+}
+
+// buildLogger routes non-error entries to stdout and error entries to stderr
+// unless every entry must go to stderr.
+func buildLogger(args loggerBuildArgs) *zap.Logger {
+	level := args.Level
+	encoder := args.Encoder
+
+	var core zapcore.Core
+	if args.StderrOnly {
+		core = zapcore.NewCore(
+			encoder,
+			zapcore.Lock(os.Stderr),
+			zap.LevelEnablerFunc(func(candidate zapcore.Level) bool {
+				return candidate >= level
+			}),
+		)
+	} else {
+		standardLevel := zap.LevelEnablerFunc(func(candidate zapcore.Level) bool {
+			return candidate >= level && candidate < zapcore.ErrorLevel
+		})
+		errorLevel := zap.LevelEnablerFunc(func(candidate zapcore.Level) bool {
+			return candidate >= level && candidate >= zapcore.ErrorLevel
+		})
+		core = zapcore.NewTee(
+			zapcore.NewCore(encoder, zapcore.Lock(os.Stdout), standardLevel),
+			zapcore.NewCore(encoder, zapcore.Lock(os.Stderr), errorLevel),
+		)
+	}
 
 	return zap.New(
 		core,
