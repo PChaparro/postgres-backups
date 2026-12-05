@@ -58,6 +58,12 @@ func main() {
 			},
 			NewStore: newStore,
 		}),
+		backupCLI.NewReplicateCommand(backupCLI.ReplicationDependencies{
+			NewStore: newStore,
+		}),
+		backupCLI.NewReconcileCommand(backupCLI.ReplicationDependencies{
+			NewStore: newStore,
+		}),
 		verifyCLI.NewVerifyCommand(verifyCLI.Dependencies{
 			Version:      version,
 			NewStore:     newStore,
