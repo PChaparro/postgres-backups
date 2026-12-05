@@ -1,0 +1,406 @@
+package config
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	agecrypto "filippo.io/age"
+
+	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
+)
+
+const validTargetsJSON = `{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"backups","region":"us-east-1","access_key_id":"access","secret_access_key":"secret"}]}`
+
+var (
+	testPQRecipient      = mustHybridRecipient()
+	testPQRecipientTwo   = mustHybridRecipient()
+	testX25519Recipient  = mustX25519Recipient()
+	testX25519Recipient2 = mustX25519Recipient()
+)
+
+func validRawConfig() rawConfig {
+	return rawConfig{
+		Environment:       "test",
+		DatabaseURL:       "postgres://user:password@localhost:5432/app",
+		StorageTargetsRaw: validTargetsJSON,
+		Encryption:        "age-pq",
+		AgePQRecipients:   testPQRecipient,
+		Compression:       "gzip",
+		RunTimeout:        "6h",
+		LogLevel:          "info",
+		LogFormat:         "json",
+	}
+}
+
+func mustHybridRecipient() string {
+	identity, err := agecrypto.GenerateHybridIdentity()
+	if err != nil {
+		panic(err)
+	}
+	return identity.Recipient().String()
+}
+
+func mustX25519Recipient() string {
+	identity, err := agecrypto.GenerateX25519Identity()
+	if err != nil {
+		panic(err)
+	}
+	return identity.Recipient().String()
+}
+
+func TestBuildConfig(t *testing.T) {
+	t.Run("valid configuration", func(t *testing.T) {
+		cfg, err := buildConfig(validRawConfig())
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+
+		if cfg.Primary.Name != "primary" {
+			t.Fatalf("Primary.Name = %q, want primary", cfg.Primary.Name)
+		}
+		if cfg.Encryption != "age-pq" {
+			t.Fatalf("Encryption = %q, want age-pq", cfg.Encryption)
+		}
+		if !slices.Equal(cfg.Recipients, []string{testPQRecipient}) {
+			t.Fatalf("Recipients = %v, want [%s]", cfg.Recipients, testPQRecipient)
+		}
+		if cfg.RunTimeout != 6*time.Hour {
+			t.Fatalf("RunTimeout = %v, want 6h", cfg.RunTimeout)
+		}
+	})
+
+	t.Run("non-selected recipient family produces a warning", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.AgeX25519Raw = testX25519Recipient
+
+		cfg, err := buildConfig(raw)
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+		if len(cfg.Warnings) != 1 {
+			t.Fatalf("len(Warnings) = %d, want 1", len(cfg.Warnings))
+		}
+		if !strings.Contains(cfg.Warnings[0], "AGE_X25519_RECIPIENTS") {
+			t.Fatalf("warning = %q, want AGE_X25519_RECIPIENTS", cfg.Warnings[0])
+		}
+	})
+}
+
+func TestValidateEnvironment(t *testing.T) {
+	for _, environment := range []sharedConstants.Environment{sharedConstants.EnvironmentDevelopment, sharedConstants.EnvironmentProduction, sharedConstants.EnvironmentTest} {
+		t.Run(string(environment), func(t *testing.T) {
+			if err := validateEnvironment(environment); err != nil {
+				t.Fatalf("validateEnvironment() error = %v", err)
+			}
+		})
+	}
+
+	if err := validateEnvironment("staging"); err == nil {
+		t.Fatal("validateEnvironment() error = nil, want an error")
+	}
+}
+
+func TestApplyOverrides(t *testing.T) {
+	encryption := "age-x25519"
+	compression := "zstd"
+	raw := validRawConfig()
+
+	applyOverrides(applyOverridesArgs{
+		Raw: &raw,
+		Overrides: Overrides{
+			Encryption:  &encryption,
+			Compression: &compression,
+		},
+	})
+
+	if raw.Encryption != encryption {
+		t.Fatalf("Encryption = %q, want %q", raw.Encryption, encryption)
+	}
+	if raw.Compression != compression {
+		t.Fatalf("Compression = %q, want %q", raw.Compression, compression)
+	}
+}
+
+func TestValidateDatabaseURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr bool
+	}{
+		{name: "postgres scheme", raw: "postgres://user:pass@localhost:5432/app"},
+		{name: "postgresql scheme", raw: "postgresql://user:pass@localhost/app"},
+		{name: "missing scheme", raw: "localhost:5432/app", wantErr: true},
+		{name: "unsupported scheme", raw: "mysql://user:pass@localhost/app", wantErr: true},
+		{name: "missing host", raw: "postgres:///app", wantErr: true},
+		{name: "missing database", raw: "postgres://user:pass@localhost", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateDatabaseURL(test.raw)
+			if test.wantErr && err == nil {
+				t.Fatal("validateDatabaseURL() error = nil, want an error")
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("validateDatabaseURL() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestParseStorageTargets(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr bool
+	}{
+		{name: "valid", raw: validTargetsJSON},
+		{name: "invalid JSON", raw: `{`, wantErr: true},
+		{name: "unsupported version", raw: `{"version":2,"targets":[]}`, wantErr: true},
+		{name: "empty targets", raw: `{"version":1,"targets":[]}`, wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := parseStorageTargets(test.raw)
+			if test.wantErr && err == nil {
+				t.Fatal("parseStorageTargets() error = nil, want an error")
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("parseStorageTargets() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateTargets(t *testing.T) {
+	primary := StorageTarget{
+		Name:            "primary",
+		Role:            sharedConstants.StorageRolePrimary,
+		Provider:        sharedConstants.StorageProviderS3,
+		Bucket:          "backups",
+		Region:          "us-east-1",
+		AccessKeyID:     "access",
+		SecretAccessKey: "secret",
+	}
+
+	tests := []struct {
+		name    string
+		targets []StorageTarget
+		wantErr bool
+	}{
+		{name: "one primary", targets: []StorageTarget{primary}},
+		{name: "replica rejected", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "duplicate name", targets: []StorageTarget{primary, primary}, wantErr: true},
+		{name: "no primary", targets: []StorageTarget{{Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "multiple primaries", targets: []StorageTarget{primary, primary}, wantErr: true},
+		{name: "invalid role", targets: []StorageTarget{{Name: "other", Role: "other", Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "unsupported provider", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: "gcs", Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "missing bucket", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "invalid endpoint", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", Endpoint: "http://", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "prefix escapes namespace", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", Prefix: "prod/../other", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := validateTargets(StorageTargets{Version: StorageTargetsVersion, Targets: test.targets})
+			if test.wantErr && err == nil {
+				t.Fatal("validateTargets() error = nil, want an error")
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("validateTargets() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestValidatePrefix(t *testing.T) {
+	tests := []struct {
+		name    string
+		prefix  string
+		wantErr bool
+	}{
+		{name: "empty", prefix: ""},
+		{name: "simple", prefix: "prod/app"},
+		{name: "leading and trailing slash", prefix: "/prod/app/"},
+		{name: "parent segment", prefix: "../escape", wantErr: true},
+		{name: "nested parent segment", prefix: "prod/../escape", wantErr: true},
+		{name: "backslash", prefix: `prod\app`, wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := validatePrefix(test.prefix)
+			if test.wantErr && err == nil {
+				t.Fatal("validatePrefix() error = nil, want an error")
+			}
+			if !test.wantErr && err != nil {
+				t.Fatalf("validatePrefix() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestSelectRecipients(t *testing.T) {
+	tests := []struct {
+		name       string
+		encryption sharedConstants.EncryptionProfile
+		pqRaw      string
+		x25519Raw  string
+		want       []string
+		wantWarn   bool
+		wantErr    bool
+	}{
+		{
+			name:       "post-quantum profile",
+			encryption: sharedConstants.EncryptionAgePQ,
+			pqRaw:      testPQRecipient + ", " + testPQRecipientTwo,
+			want:       []string{testPQRecipient, testPQRecipientTwo},
+		},
+		{
+			name:       "classical profile",
+			encryption: sharedConstants.EncryptionAgeX25519,
+			x25519Raw:  testX25519Recipient + " " + testX25519Recipient2,
+			want:       []string{testX25519Recipient, testX25519Recipient2},
+		},
+		{
+			name:       "duplicates removed",
+			encryption: sharedConstants.EncryptionAgePQ,
+			pqRaw:      testPQRecipient + ", " + testPQRecipient,
+			want:       []string{testPQRecipient},
+		},
+		{
+			name:       "ignored family warns",
+			encryption: sharedConstants.EncryptionAgePQ,
+			pqRaw:      testPQRecipient,
+			x25519Raw:  testX25519Recipient,
+			want:       []string{testPQRecipient},
+			wantWarn:   true,
+		},
+		{
+			name:       "missing selected family",
+			encryption: sharedConstants.EncryptionAgePQ,
+			x25519Raw:  testX25519Recipient,
+			wantErr:    true,
+		},
+		{
+			name:       "unknown profile",
+			encryption: "aes",
+			pqRaw:      testPQRecipient,
+			wantErr:    true,
+		},
+		{
+			name:       "invalid recipient syntax",
+			encryption: sharedConstants.EncryptionAgePQ,
+			pqRaw:      "not-a-recipient",
+			wantErr:    true,
+		},
+		{
+			name:       "wrong recipient family",
+			encryption: sharedConstants.EncryptionAgePQ,
+			pqRaw:      testX25519Recipient,
+			wantErr:    true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			recipients, warnings, err := selectRecipients(selectRecipientsArgs{
+				Encryption: test.encryption,
+				PQRaw:      test.pqRaw,
+				X25519Raw:  test.x25519Raw,
+			})
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("selectRecipients() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("selectRecipients() error = %v", err)
+			}
+			if !slices.Equal(recipients, test.want) {
+				t.Fatalf("recipients = %v, want %v", recipients, test.want)
+			}
+			if test.wantWarn && len(warnings) == 0 {
+				t.Fatal("warnings = empty, want at least one")
+			}
+			if !test.wantWarn && len(warnings) != 0 {
+				t.Fatalf("warnings = %v, want none", warnings)
+			}
+		})
+	}
+}
+
+func TestValidateCompression(t *testing.T) {
+	for _, compression := range []string{"gzip", "zstd", "none"} {
+		t.Run(compression, func(t *testing.T) {
+			if err := validateCompression(compression); err != nil {
+				t.Fatalf("validateCompression() error = %v", err)
+			}
+		})
+	}
+
+	if err := validateCompression("lz4"); err == nil {
+		t.Fatal("validateCompression() error = nil, want an error")
+	}
+}
+
+func TestParseRunTimeout(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "hours", raw: "6h", want: 6 * time.Hour},
+		{name: "minutes", raw: "90m", want: 90 * time.Minute},
+		{name: "zero", raw: "0s", wantErr: true},
+		{name: "negative", raw: "-1h", wantErr: true},
+		{name: "invalid", raw: "soon", wantErr: true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := parseRunTimeout(test.raw)
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("parseRunTimeout() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseRunTimeout() error = %v", err)
+			}
+			if got != test.want {
+				t.Fatalf("parseRunTimeout() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestValidateLogSettings(t *testing.T) {
+	for _, level := range []string{"debug", "info", "warn", "error"} {
+		t.Run("level "+level, func(t *testing.T) {
+			if _, err := validateLogLevel(level); err != nil {
+				t.Fatalf("validateLogLevel() error = %v", err)
+			}
+		})
+	}
+	if _, err := validateLogLevel("trace"); err == nil {
+		t.Fatal("validateLogLevel() error = nil, want an error")
+	}
+
+	for _, format := range []string{"json", "text"} {
+		t.Run("format "+format, func(t *testing.T) {
+			if _, err := validateLogFormat(format); err != nil {
+				t.Fatalf("validateLogFormat() error = %v", err)
+			}
+		})
+	}
+	if _, err := validateLogFormat("xml"); err == nil {
+		t.Fatal("validateLogFormat() error = nil, want an error")
+	}
+}
