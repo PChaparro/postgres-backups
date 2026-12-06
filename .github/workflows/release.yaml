@@ -1,0 +1,234 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      is_latest: ${{ steps.version.outputs.is_latest }}
+      release_exists: ${{ steps.release.outputs.release_exists }}
+      missing_assets: ${{ steps.release.outputs.missing_assets }}
+      should_release: ${{ steps.release.outputs.should_release }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Resolve version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version="$INPUT_TAG"
+          else
+            version="$(git describe --tags --abbrev=0)"
+          fi
+
+          if [ -z "$version" ]; then
+            echo "no version tag is reachable from main" >&2
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "version tag does not match vMAJOR.MINOR.PATCH: $version" >&2
+            exit 1
+          fi
+
+          commit="$(git rev-parse --verify "${version}^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" HEAD; then
+            echo "version tag is not reachable from main: $version" >&2
+            exit 1
+          fi
+
+          latest="$(git describe --tags --abbrev=0)"
+          if [ "$version" = "$latest" ]; then
+            is_latest=true
+          else
+            is_latest=false
+          fi
+
+          {
+            echo "version=$version"
+            echo "commit=$commit"
+            echo "is_latest=$is_latest"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check existing release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          api_error="$(mktemp)"
+          trap 'rm -f "$api_error"' EXIT
+
+          if release_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${VERSION}" 2>"$api_error")"; then
+            release_exists=true
+          else
+            if grep -q 'HTTP 404' "$api_error"; then
+              release_exists=false
+              release_json='{"assets":[]}'
+            else
+              cat "$api_error" >&2
+              echo "release lookup failed; refusing to publish" >&2
+              exit 1
+            fi
+          fi
+
+          expected=(
+            postgres-backups-linux-amd64.tar.gz
+            postgres-backups-linux-arm64.tar.gz
+            checksums.txt
+          )
+
+          missing=()
+          for asset in "${expected[@]}"; do
+            if ! printf '%s' "$release_json" | jq -e --arg name "$asset" '.assets[] | select(.name == $name)' >/dev/null; then
+              missing+=("$asset")
+            fi
+          done
+
+          should_release=true
+          if [ "${#missing[@]}" -eq 0 ] && [ "$release_exists" = true ]; then
+            should_release=false
+          fi
+
+          {
+            echo "release_exists=$release_exists"
+            echo "should_release=$should_release"
+            echo "missing_assets<<EOF"
+            printf '%s\n' "${missing[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Publish
+    needs: prepare
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.commit }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/pchaparro/postgres-backups
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.version }}
+            type=raw,value=latest,enable=${{ needs.prepare.outputs.is_latest == 'true' }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            PG_MAJOR=18
+            VERSION=${{ needs.prepare.outputs.version }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: true
+
+      - name: Build Linux binaries
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+            go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+            -o dist/postgres-backups-linux-amd64 ./cmd/cli
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+            go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" \
+            -o dist/postgres-backups-linux-arm64 ./cmd/cli
+          tar -czf dist/postgres-backups-linux-amd64.tar.gz \
+            -C dist postgres-backups-linux-amd64
+          tar -czf dist/postgres-backups-linux-arm64.tar.gz \
+            -C dist postgres-backups-linux-arm64
+          (
+            cd dist
+            sha256sum \
+              postgres-backups-linux-amd64.tar.gz \
+              postgres-backups-linux-arm64.tar.gz \
+              > checksums.txt
+          )
+
+      - name: Create or complete GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_EXISTS: ${{ needs.prepare.outputs.release_exists }}
+          MISSING_ASSETS: ${{ needs.prepare.outputs.missing_assets }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_EXISTS" = "true" ]; then
+            while IFS= read -r asset; do
+              [ -n "$asset" ] || continue
+              gh release upload "$VERSION" "dist/$asset"
+            done <<< "$MISSING_ASSETS"
+            exit 0
+          fi
+
+          gh release create "$VERSION" \
+            dist/postgres-backups-linux-amd64.tar.gz \
+            dist/postgres-backups-linux-arm64.tar.gz \
+            dist/checksums.txt \
+            --title "$VERSION" \
+            --generate-notes \
+            --verify-tag
