@@ -623,3 +623,152 @@ func TestBuildConfigManifestTrust(t *testing.T) {
 		t.Fatalf("buildConfig() ignored backup-only trust error: %v", err)
 	}
 }
+
+func TestBuildConfigRetention(t *testing.T) {
+	tests := []struct {
+		name         string
+		requirements Requirements
+		mutate       func(*rawConfig)
+		want         Retention
+		wantErr      bool
+	}{
+		{
+			name:         "enabled defaults",
+			requirements: Requirements{Retention: true},
+			mutate: func(raw *rawConfig) {
+				raw.RetentionEnabled = true
+				raw.RetentionDays = 30
+				raw.RetentionMinCount = 7
+			},
+			want: Retention{Enabled: true, Days: 30, MinCount: 7},
+		},
+		{
+			name:         "disabled ignores limits",
+			requirements: Requirements{Retention: true},
+			mutate: func(raw *rawConfig) {
+				raw.RetentionEnabled = false
+				raw.RetentionDays = 0
+				raw.RetentionMinCount = 0
+			},
+			want: Retention{Enabled: false},
+		},
+		{
+			name:         "enabled accepts maximum days",
+			requirements: Requirements{Retention: true},
+			mutate: func(raw *rawConfig) {
+				raw.RetentionEnabled = true
+				raw.RetentionDays = sharedConstants.RetentionMaxDays
+				raw.RetentionMinCount = 1
+			},
+			want: Retention{Enabled: true, Days: sharedConstants.RetentionMaxDays, MinCount: 1},
+		},
+		{
+			name:         "enabled rejects days above maximum",
+			requirements: Requirements{Retention: true},
+			mutate: func(raw *rawConfig) {
+				raw.RetentionEnabled = true
+				raw.RetentionDays = sharedConstants.RetentionMaxDays + 1
+				raw.RetentionMinCount = 1
+			},
+			wantErr: true,
+		},
+		{
+			name:         "enabled requires days",
+			requirements: Requirements{Retention: true},
+			mutate: func(raw *rawConfig) {
+				raw.RetentionEnabled = true
+				raw.RetentionMinCount = 1
+			},
+			wantErr: true,
+		},
+		{
+			name:         "enabled requires minimum count",
+			requirements: Requirements{Retention: true},
+			mutate: func(raw *rawConfig) {
+				raw.RetentionEnabled = true
+				raw.RetentionDays = 1
+			},
+			wantErr: true,
+		},
+		{
+			name:         "requirements skip validation",
+			requirements: Requirements{},
+			mutate: func(raw *rawConfig) {
+				raw.RetentionEnabled = true
+				raw.RetentionDays = -1
+				raw.RetentionMinCount = -1
+			},
+			want: Retention{},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw := validRawConfig()
+			test.mutate(&raw)
+			cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: test.requirements})
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("buildConfig() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("buildConfig() error = %v", err)
+			}
+			if cfg.Retention != test.want {
+				t.Fatalf("Retention = %+v, want %+v", cfg.Retention, test.want)
+			}
+		})
+	}
+}
+
+func TestBuildConfigNormalizesPrefixes(t *testing.T) {
+	tests := []struct {
+		name        string
+		targets     string
+		wantPrimary string
+		wantReplica string
+		wantErr     bool
+	}{
+		{
+			name: "repeated and dot segments",
+			targets: `{"version":1,"targets":[
+				{"name":"primary","role":"primary","provider":"s3","bucket":"backups","region":"us-east-1","prefix":" prod//app/ ","access_key_id":"access","secret_access_key":"secret"},
+				{"name":"replica","role":"replica","provider":"s3","bucket":"replica","region":"us-east-1","prefix":"replica/./app","access_key_id":"access","secret_access_key":"secret"}
+			]}`,
+			wantPrimary: "prod/app",
+			wantReplica: "replica/app",
+		},
+		{
+			name: "parent segment is rejected",
+			targets: `{"version":1,"targets":[
+				{"name":"primary","role":"primary","provider":"s3","bucket":"backups","region":"us-east-1","prefix":"prod/../app","access_key_id":"access","secret_access_key":"secret"}
+			]}`,
+			wantErr: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw := validRawConfig()
+			raw.StorageTargetsRaw = test.targets
+			cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{}})
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("buildConfig() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("buildConfig() error = %v", err)
+			}
+			if cfg.Primary.Prefix != test.wantPrimary {
+				t.Fatalf("primary prefix = %q, want %q", cfg.Primary.Prefix, test.wantPrimary)
+			}
+			if len(cfg.Replicas) != 1 || cfg.Replicas[0].Prefix != test.wantReplica {
+				t.Fatalf("replicas = %+v, want prefix %q", cfg.Replicas, test.wantReplica)
+			}
+		})
+	}
+}

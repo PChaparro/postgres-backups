@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const timestampLayout = "20060102T150405Z"
+
 // New returns a timestamp-prefixed run identifier with random entropy.
 func New(now time.Time) string {
 	var random [4]byte
@@ -16,7 +18,7 @@ func New(now time.Time) string {
 		panic(fmt.Sprintf("generating run id entropy: %v", err))
 	}
 
-	return now.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(random[:])
+	return now.UTC().Format(timestampLayout) + "-" + hex.EncodeToString(random[:])
 }
 
 // Validate checks that id has the timestamp and random suffix format produced
@@ -31,7 +33,7 @@ func Validate(id string) error {
 	if len(id) != totalLength || id[timestampLength] != '-' {
 		return fmt.Errorf("run ID must use the format <timestamp>-<8 lowercase hex characters>")
 	}
-	if _, err := time.Parse("20060102T150405Z", id[:timestampLength]); err != nil {
+	if _, err := time.Parse(timestampLayout, id[:timestampLength]); err != nil {
 		return fmt.Errorf("run ID timestamp is invalid: %w", err)
 	}
 	for _, character := range id[timestampLength+1:] {
@@ -41,4 +43,13 @@ func Validate(id string) error {
 	}
 
 	return nil
+}
+
+// Timestamp returns the UTC timestamp encoded in id.
+func Timestamp(id string) (time.Time, error) {
+	if err := Validate(id); err != nil {
+		return time.Time{}, err
+	}
+
+	return time.Parse(timestampLayout, id[:len(timestampLayout)])
 }

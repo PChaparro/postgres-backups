@@ -66,3 +66,17 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestTimestamp(t *testing.T) {
+	got, err := Timestamp("20261205T030000Z-a1b2c3d4")
+	if err != nil {
+		t.Fatalf("Timestamp() error = %v", err)
+	}
+	want := time.Date(2026, time.December, 5, 3, 0, 0, 0, time.UTC)
+	if !got.Equal(want) {
+		t.Fatalf("Timestamp() = %s, want %s", got, want)
+	}
+	if _, err := Timestamp("invalid"); err == nil {
+		t.Fatal("Timestamp() error = nil, want an error")
+	}
+}

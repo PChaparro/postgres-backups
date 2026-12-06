@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// RetentionMaxDays is the maximum retention window accepted by configuration.
+const RetentionMaxDays = 36500
+
 // EncryptionProfile identifies a supported age encryption profile.
 type EncryptionProfile string
 

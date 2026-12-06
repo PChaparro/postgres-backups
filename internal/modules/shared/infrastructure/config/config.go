@@ -59,9 +59,25 @@ type Config struct {
 	TrustedManifestSHA256  string
 	AllowUntrustedManifest bool
 	RunTimeout             time.Duration
+	Retention              Retention
 	LogLevel               sharedConstants.LogLevel
 	LogFormat              sharedConstants.LogFormat
 	Warnings               []string
+}
+
+// Retention configures automatic deletion of expired backup runs.
+type Retention struct {
+	// Enabled turns retention on or off.
+	Enabled bool
+
+	// Days is the minimum age of a deletable run.
+	Days int
+
+	// MinCount is the minimum number of complete runs to keep.
+	MinCount int
+
+	// DryRun reports planned deletions without deleting anything.
+	DryRun bool
 }
 
 // Requirements declares which configuration groups a command consumes.
@@ -71,6 +87,7 @@ type Requirements struct {
 	Recipients    bool
 	Identity      bool
 	RestoreTarget bool
+	Retention     bool
 }
 
 // LoadArgs holds the command requirements and CLI overrides used by Load.
@@ -100,6 +117,10 @@ type rawConfig struct {
 	TrustedManifestSHA256  string `envconfig:"TRUSTED_MANIFEST_SHA256"`
 	AllowUntrustedManifest bool   `envconfig:"ALLOW_UNTRUSTED_MANIFEST" default:"false"`
 	RunTimeout             string `envconfig:"RUN_TIMEOUT" default:"6h"`
+	RetentionEnabled       bool   `envconfig:"RETENTION_ENABLED" default:"true"`
+	RetentionDays          int    `envconfig:"RETENTION_DAYS" default:"30"`
+	RetentionMinCount      int    `envconfig:"RETENTION_MIN_COUNT" default:"7"`
+	RetentionDryRun        bool   `envconfig:"RETENTION_DRY_RUN" default:"false"`
 	LogLevel               string `envconfig:"LOG_LEVEL" default:"info"`
 	LogFormat              string `envconfig:"LOG_FORMAT" default:"json"`
 }
@@ -263,6 +284,19 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 		return nil, err
 	}
 
+	var retention Retention
+	if requirements.Retention {
+		retention = Retention{
+			Enabled:  raw.RetentionEnabled,
+			Days:     raw.RetentionDays,
+			MinCount: raw.RetentionMinCount,
+			DryRun:   raw.RetentionDryRun,
+		}
+		if err := validateRetention(retention); err != nil {
+			return nil, err
+		}
+	}
+
 	logLevel, err := validateLogLevel(raw.LogLevel)
 	if err != nil {
 		return nil, err
@@ -288,10 +322,29 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 		TrustedManifestSHA256:  strings.TrimSpace(raw.TrustedManifestSHA256),
 		AllowUntrustedManifest: raw.AllowUntrustedManifest,
 		RunTimeout:             timeout,
+		Retention:              retention,
 		LogLevel:               logLevel,
 		LogFormat:              logFormat,
 		Warnings:               warnings,
 	}, nil
+}
+
+// validateRetention checks retention settings when retention is enabled.
+func validateRetention(policy Retention) error {
+	if !policy.Enabled {
+		return nil
+	}
+	if policy.Days < 1 {
+		return fmt.Errorf("RETENTION_DAYS must be at least 1")
+	}
+	if policy.Days > sharedConstants.RetentionMaxDays {
+		return fmt.Errorf("RETENTION_DAYS must be at most %d", sharedConstants.RetentionMaxDays)
+	}
+	if policy.MinCount < 1 {
+		return fmt.Errorf("RETENTION_MIN_COUNT must be at least 1")
+	}
+
+	return nil
 }
 
 // validateDatabaseURLArgs holds the inputs for validateDatabaseURL.
@@ -391,6 +444,7 @@ func validateTargets(targets StorageTargets) (TargetSelection, error) {
 		if err := validateTarget(*target); err != nil {
 			return TargetSelection{}, err
 		}
+		target.Prefix = normalizePrefix(target.Prefix)
 		if _, exists := names[target.Name]; exists {
 			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS contains duplicate target name %q", target.Name)
 		}
@@ -473,6 +527,20 @@ func validateTarget(target StorageTarget) error {
 	}
 
 	return nil
+}
+
+// normalizePrefix returns the canonical object prefix used by storage.
+func normalizePrefix(raw string) string {
+	prefix := strings.Trim(strings.TrimSpace(raw), "/")
+	if prefix == "" {
+		return ""
+	}
+	cleaned := path.Clean(prefix)
+	if cleaned == "." {
+		return ""
+	}
+
+	return cleaned
 }
 
 // validatePrefix rejects object prefixes that could escape the configured
