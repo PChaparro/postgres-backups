@@ -1,11 +1,27 @@
 BINARY := bin/postgres-backups
+
+IMAGE ?= postgres-backups:$(VERSION)
+PG_MAJOR ?= 18
+PG_IMAGE_16 := docker.io/library/postgres:16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
+PG_IMAGE_17 := docker.io/library/postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
+PG_IMAGE_18 := docker.io/library/postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+PG_IMAGE = $(PG_IMAGE_$(PG_MAJOR))
+
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test vet fmt fmt-check lint clean
+.PHONY: build test vet fmt fmt-check lint image clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/cli
+
+image:
+	@test -n "$(PG_IMAGE)" || (echo "PG_MAJOR must be 16, 17 or 18"; exit 1)
+	docker build \
+		--build-arg PG_MAJOR=$(PG_MAJOR) \
+		--build-arg PG_IMAGE=$(PG_IMAGE) \
+		--build-arg VERSION=$(VERSION) \
+		-t $(IMAGE) .
 
 test:
 	go test -count=1 ./...
