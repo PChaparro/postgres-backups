@@ -2,12 +2,20 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, development]
   push:
-    branches: [main]
+    branches: [main, development]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  ci:
+  quality:
+    name: Quality
     runs-on: ubuntu-24.04
 
     steps:
@@ -30,8 +38,80 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+
       - name: Test
-        run: go test -count=1 ./...
+        run: make test
 
       - name: Build
         run: make build
+
+  vulnerabilities:
+    name: Vulnerabilities
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+
+      - name: Run govulncheck
+        run: govulncheck ./...
+
+  container:
+    name: Container
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg PG_MAJOR=18 \
+            --build-arg VERSION=ci \
+            -t postgres-backups:ci \
+            .
+
+      - name: Check PostgreSQL client tools
+        run: |
+          docker run --rm --entrypoint pg_dump postgres-backups:ci --version
+          docker run --rm --entrypoint pg_dumpall postgres-backups:ci --version
+          docker run --rm --entrypoint pg_restore postgres-backups:ci --version
+          docker run --rm --entrypoint psql postgres-backups:ci --version
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: postgres-backups:ci
+          format: cyclonedx-json
+          output-file: sbom.cyclonedx.json
+          artifact-name: sbom-cyclonedx
+          upload-artifact: true
+
+      - name: Scan image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: postgres-backups:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
