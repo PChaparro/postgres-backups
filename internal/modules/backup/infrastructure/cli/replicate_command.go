@@ -6,6 +6,7 @@ import (
 
 	backupUseCases "github.com/PChaparro/postgres-backups/internal/modules/backup/application/use_cases"
 	backupDTO "github.com/PChaparro/postgres-backups/internal/modules/backup/domain/dto"
+	retentionUseCases "github.com/PChaparro/postgres-backups/internal/modules/retention/application/use_cases"
 	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/logging"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/runid"
@@ -156,6 +157,34 @@ func runReplicate(args runReplicateArgs) error {
 				result.FailedTargets(),
 			),
 		})
+	}
+
+	if !args.DryRun && cfg.Retention.Enabled {
+		retentionReplicas, err := buildRetentionTargets(buildRetentionTargetsArgs{
+			Targets:  cfg.Replicas,
+			NewStore: args.Dependencies.NewStore,
+		})
+		if err != nil {
+			logger.Warn(
+				"retention skipped",
+				zap.String("command", "replicate"),
+				zap.String("outcome", "skipped"),
+				zap.Error(err),
+			)
+		} else {
+			applyRetention(applyRetentionArgs{
+				Context: args.Command.Context(),
+				Logger:  logger,
+				Command: "replicate",
+				Policy:  cfg.Retention,
+				Primary: retentionUseCases.Target{
+					Name:   cfg.Primary.Name,
+					Prefix: cfg.Primary.Prefix,
+					Store:  primaryStore,
+				},
+				Replicas: retentionReplicas,
+			})
+		}
 	}
 
 	return nil

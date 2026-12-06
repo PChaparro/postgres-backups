@@ -22,7 +22,9 @@ type ReplicationDependencies struct {
 // loadReplicationConfig loads configuration that does not consume the source
 // database, recipients, or a private identity.
 func loadReplicationConfig() (*config.Config, error) {
-	return config.Load(config.LoadArgs{})
+	return config.Load(config.LoadArgs{
+		Requirements: config.Requirements{Retention: true},
+	})
 }
 
 // configureReplicationLoggerArgs holds the inputs for configureReplicationLogger.

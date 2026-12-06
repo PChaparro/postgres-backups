@@ -9,6 +9,7 @@ import (
 
 	backupUseCases "github.com/PChaparro/postgres-backups/internal/modules/backup/application/use_cases"
 	backupDTO "github.com/PChaparro/postgres-backups/internal/modules/backup/domain/dto"
+	retentionUseCases "github.com/PChaparro/postgres-backups/internal/modules/retention/application/use_cases"
 	sharedDefinitions "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
@@ -73,6 +74,7 @@ func runBackup(args runBackupArgs) error {
 			Backup:     true,
 			Database:   true,
 			Recipients: true,
+			Retention:  true,
 		},
 		Overrides: overrides,
 	})
@@ -196,6 +198,19 @@ func runBackup(args runBackupArgs) error {
 			),
 		})
 	}
+
+	applyRetention(applyRetentionArgs{
+		Context: runContext,
+		Logger:  logger,
+		Command: "backup",
+		Policy:  cfg.Retention,
+		Primary: retentionUseCases.Target{
+			Name:   cfg.Primary.Name,
+			Prefix: cfg.Primary.Prefix,
+			Store:  store,
+		},
+		Replicas: retentionTargets(retentionTargetsArgs{Replicas: replicas}),
+	})
 
 	return nil
 }

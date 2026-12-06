@@ -8,6 +8,7 @@ import (
 
 	backupUseCases "github.com/PChaparro/postgres-backups/internal/modules/backup/application/use_cases"
 	backupDTO "github.com/PChaparro/postgres-backups/internal/modules/backup/domain/dto"
+	retentionUseCases "github.com/PChaparro/postgres-backups/internal/modules/retention/application/use_cases"
 	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/logging"
 	"github.com/spf13/cobra"
@@ -188,6 +189,34 @@ func runReconcile(args runReconcileArgs) error {
 			Code: 3,
 			Err:  fmt.Errorf("one or more replica targets remain incomplete"),
 		})
+	}
+
+	if !args.DryRun && cfg.Retention.Enabled {
+		retentionReplicas, err := buildRetentionTargets(buildRetentionTargetsArgs{
+			Targets:  cfg.Replicas,
+			NewStore: args.Dependencies.NewStore,
+		})
+		if err != nil {
+			logger.Warn(
+				"retention skipped",
+				zap.String("command", "reconcile"),
+				zap.String("outcome", "skipped"),
+				zap.Error(err),
+			)
+		} else {
+			applyRetention(applyRetentionArgs{
+				Context: args.Command.Context(),
+				Logger:  logger,
+				Command: "reconcile",
+				Policy:  cfg.Retention,
+				Primary: retentionUseCases.Target{
+					Name:   cfg.Primary.Name,
+					Prefix: cfg.Primary.Prefix,
+					Store:  primaryStore,
+				},
+				Replicas: retentionReplicas,
+			})
+		}
 	}
 
 	return nil
