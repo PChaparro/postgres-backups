@@ -7,19 +7,19 @@ import (
 	domainConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 )
 
-// IdentityRequest identifies one private age identity file.
+// IdentityRequest identifies one private identity file.
 type IdentityRequest struct {
-	// Profile is the encryption profile the identity must belong to.
-	Profile domainConstants.EncryptionProfile
+	// Algorithm is the encryption algorithm the identity must belong to.
+	Algorithm domainConstants.EncryptionAlgorithm
 
 	// IdentityFile is the private identity file path.
 	IdentityFile string
 }
 
-// DecryptRequest describes one age decryption operation.
+// DecryptRequest describes one decryption operation.
 type DecryptRequest struct {
-	// Profile is the encryption profile used by the ciphertext.
-	Profile domainConstants.EncryptionProfile
+	// Algorithm is the encryption algorithm used by the ciphertext.
+	Algorithm domainConstants.EncryptionAlgorithm
 
 	// IdentityFile is the private identity file path.
 	IdentityFile string
@@ -31,11 +31,11 @@ type DecryptRequest struct {
 	Destination io.Writer
 }
 
-// Decryptor decrypts age-encrypted streams with a private identity file.
+// Decryptor decrypts encrypted streams with a private identity file.
 type Decryptor interface {
 	// Decrypt authenticates and decrypts one stream.
 	Decrypt(ctx context.Context, request DecryptRequest) error
 
-	// ValidateIdentity checks the identity file path, permissions, and profile.
+	// ValidateIdentity checks the identity file path, permissions, and algorithm.
 	ValidateIdentity(request IdentityRequest) error
 }

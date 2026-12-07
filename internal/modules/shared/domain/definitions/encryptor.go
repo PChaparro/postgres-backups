@@ -9,10 +9,10 @@ import (
 
 // EncryptRequest describes a streaming encryption operation.
 type EncryptRequest struct {
-	// Profile is the selected encryption profile.
-	Profile domainConstants.EncryptionProfile
+	// Algorithm is the selected encryption algorithm.
+	Algorithm domainConstants.EncryptionAlgorithm
 
-	// Recipients are the public age recipients.
+	// Recipients are the public recipients.
 	Recipients []string
 
 	// Destination receives the encrypted stream.
@@ -21,10 +21,10 @@ type EncryptRequest struct {
 
 // FingerprintRequest describes a recipient fingerprint request.
 type FingerprintRequest struct {
-	// Profile is the selected encryption profile.
-	Profile domainConstants.EncryptionProfile
+	// Algorithm is the selected encryption algorithm.
+	Algorithm domainConstants.EncryptionAlgorithm
 
-	// Recipients are the public age recipients.
+	// Recipients are the public recipients.
 	Recipients []string
 }
 

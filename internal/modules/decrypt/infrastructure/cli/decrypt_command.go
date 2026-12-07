@@ -12,6 +12,7 @@ import (
 	decryptDTO "github.com/PChaparro/postgres-backups/internal/modules/decrypt/domain/dto"
 	backupobject "github.com/PChaparro/postgres-backups/internal/modules/shared/application/backupobject"
 	sharedManifest "github.com/PChaparro/postgres-backups/internal/modules/shared/application/manifest"
+	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 	sharedDefinitions "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	domainManifest "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/manifest"
 	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
@@ -26,7 +27,7 @@ import (
 type Dependencies struct {
 	Version      string
 	NewStore     func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
-	NewDecryptor func() sharedDefinitions.Decryptor
+	NewDecryptor func(sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Decryptor, error)
 }
 
 // NewDecryptCommand returns the backup decryption command.
@@ -61,7 +62,7 @@ func NewDecryptCommand(dependencies Dependencies) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&runID, "run-id", "", "backup run ID to decrypt")
-	command.Flags().StringVar(&encryption, "encryption", "", "encryption profile: age-pq or age-x25519")
+	command.Flags().StringVar(&encryption, "encryption", "", "encryption algorithm: ml-kem-768-x25519 or x25519")
 	command.Flags().StringVar(&object, "object", domainManifest.ObjectKindDatabase, "object to decrypt: database, globals, or manifest")
 	command.Flags().StringVar(&output, "output", "", "plaintext output path")
 	command.Flags().BoolVar(&stdout, "stdout", false, "write plaintext to stdout")
@@ -154,6 +155,23 @@ func runDecrypt(args runDecryptArgs) error {
 		}
 	}
 
+	decryptor, err := args.Dependencies.NewDecryptor(cfg.Encryption)
+	if err != nil {
+		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
+			Code: 1,
+			Err:  fmt.Errorf("creating decryptor: %w", err),
+		})
+	}
+	if err := decryptor.ValidateIdentity(sharedDefinitions.IdentityRequest{
+		Algorithm:    cfg.Encryption,
+		IdentityFile: cfg.IdentityFile,
+	}); err != nil {
+		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
+			Code: 1,
+			Err:  fmt.Errorf("validating identity: %w", err),
+		})
+	}
+
 	store, err := args.Dependencies.NewStore(cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
@@ -162,7 +180,6 @@ func runDecrypt(args runDecryptArgs) error {
 		})
 	}
 
-	decryptor := args.Dependencies.NewDecryptor()
 	useCase := decryptUseCases.NewDecryptBackupUseCase(decryptUseCases.NewDecryptBackupUseCaseArgs{
 		Stager: backupobject.NewStager(backupobject.NewStagerArgs{
 			Store:     store,
@@ -186,7 +203,7 @@ func runDecrypt(args runDecryptArgs) error {
 	result, err := useCase.Execute(runContext, decryptDTO.DecryptBackupRequest{
 		RunID:          args.RunID,
 		Prefix:         cfg.Primary.Prefix,
-		Profile:        cfg.Encryption,
+		Algorithm:      cfg.Encryption,
 		IdentityFile:   cfg.IdentityFile,
 		ExpectedSHA256: trust.ExpectedSHA256,
 		AllowUntrusted: trust.AllowUntrusted,

@@ -65,7 +65,7 @@ func (useCase *DecryptBackupUseCase) Execute(
 	decoded, err := useCase.manifests.Read(ctx, sharedManifest.ReadRequest{
 		Prefix:         request.Prefix,
 		RunID:          request.RunID,
-		Profile:        request.Profile,
+		Algorithm:      request.Algorithm,
 		IdentityFile:   request.IdentityFile,
 		ExpectedSHA256: request.ExpectedSHA256,
 		AllowUntrusted: request.AllowUntrusted,
@@ -89,7 +89,7 @@ func (useCase *DecryptBackupUseCase) Execute(
 
 	staged, err := useCase.stager.Stage(ctx, backupobject.StageRequest{
 		Key:          object.Key,
-		Profile:      request.Profile,
+		Algorithm:    request.Algorithm,
 		IdentityFile: request.IdentityFile,
 		Object:       object,
 	})
@@ -153,7 +153,7 @@ func (useCase *DecryptBackupUseCase) decryptManifest(
 	raw, err := useCase.manifests.ReadRaw(ctx, sharedManifest.ReadRequest{
 		Prefix:         args.Request.Prefix,
 		RunID:          args.Request.RunID,
-		Profile:        args.Request.Profile,
+		Algorithm:      args.Request.Algorithm,
 		IdentityFile:   args.Request.IdentityFile,
 		ExpectedSHA256: args.Request.ExpectedSHA256,
 		AllowUntrusted: args.Request.AllowUntrusted,

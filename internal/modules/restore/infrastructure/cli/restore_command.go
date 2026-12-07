@@ -10,6 +10,7 @@ import (
 	restoreDTO "github.com/PChaparro/postgres-backups/internal/modules/restore/domain/dto"
 	backupobject "github.com/PChaparro/postgres-backups/internal/modules/shared/application/backupobject"
 	sharedManifest "github.com/PChaparro/postgres-backups/internal/modules/shared/application/manifest"
+	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 	sharedDefinitions "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
@@ -25,7 +26,7 @@ const maxRestoreJobs = 64
 type Dependencies struct {
 	Version      string
 	NewStore     func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
-	NewDecryptor func() sharedDefinitions.Decryptor
+	NewDecryptor func(sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Decryptor, error)
 	NewRestorer  func() sharedDefinitions.Restorer
 }
 
@@ -57,7 +58,7 @@ func NewRestoreCommand(dependencies Dependencies) *cobra.Command {
 	}
 
 	command.Flags().StringVar(&runID, "run-id", "", "backup run ID to restore")
-	command.Flags().StringVar(&encryption, "encryption", "", "encryption profile: age-pq or age-x25519")
+	command.Flags().StringVar(&encryption, "encryption", "", "encryption algorithm: ml-kem-768-x25519 or x25519")
 	command.Flags().IntVar(&jobs, "jobs", 1, "parallel restore jobs (1..64)")
 	command.Flags().BoolVar(&confirmed, "yes", false, "confirm writing to RESTORE_DATABASE_URL")
 	command.Flags().StringVar(&manifestSHA256, "manifest-sha256", "", "trusted SHA-256 of the plaintext manifest")
@@ -137,6 +138,23 @@ func runRestore(args runRestoreArgs) error {
 		logger.Warn("manifest provenance is not verified; set --manifest-sha256 or TRUSTED_MANIFEST_SHA256 for zero-trust validation")
 	}
 
+	decryptor, err := args.Dependencies.NewDecryptor(cfg.Encryption)
+	if err != nil {
+		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
+			Code: 1,
+			Err:  fmt.Errorf("creating decryptor: %w", err),
+		})
+	}
+	if err := decryptor.ValidateIdentity(sharedDefinitions.IdentityRequest{
+		Algorithm:    cfg.Encryption,
+		IdentityFile: cfg.IdentityFile,
+	}); err != nil {
+		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
+			Code: 1,
+			Err:  fmt.Errorf("validating identity: %w", err),
+		})
+	}
+
 	store, err := args.Dependencies.NewStore(cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
@@ -145,7 +163,6 @@ func runRestore(args runRestoreArgs) error {
 		})
 	}
 
-	decryptor := args.Dependencies.NewDecryptor()
 	useCase := restoreUseCases.NewRestoreBackupUseCase(restoreUseCases.NewRestoreBackupUseCaseArgs{
 		Stager: backupobject.NewStager(backupobject.NewStagerArgs{
 			Store:     store,
@@ -165,7 +182,7 @@ func runRestore(args runRestoreArgs) error {
 	result, err := useCase.Execute(runContext, restoreDTO.RestoreBackupRequest{
 		RunID:          args.RunID,
 		Prefix:         cfg.Primary.Prefix,
-		Profile:        cfg.Encryption,
+		Algorithm:      cfg.Encryption,
 		IdentityFile:   cfg.IdentityFile,
 		ExpectedSHA256: trust.ExpectedSHA256,
 		AllowUntrusted: trust.AllowUntrusted,

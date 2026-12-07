@@ -184,10 +184,10 @@ type parseRunObjectArgs struct {
 // parseRunObject extracts a run ID from a manifest key, rejecting keys that do
 // not match the canonical layout.
 func parseRunObject(args parseRunObjectArgs) (runRef, bool) {
-	if !strings.HasSuffix(args.Key, "/manifest.json.age") {
+	base, ok := domainManifest.RunPrefixFromManifestKey(args.Key)
+	if !ok {
 		return runRef{}, false
 	}
-	base := strings.TrimSuffix(args.Key, "/manifest.json.age")
 	runID := path.Base(base)
 	if err := runid.Validate(runID); err != nil {
 		return runRef{}, false

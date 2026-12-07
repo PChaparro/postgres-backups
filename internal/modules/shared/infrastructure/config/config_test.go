@@ -21,27 +21,27 @@ func backupRequirements() Requirements {
 const validTargetsJSON = `{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"backups","region":"us-east-1","access_key_id":"access","secret_access_key":"secret"}]}`
 
 var (
-	testPQRecipient      = mustHybridRecipient()
-	testPQRecipientTwo   = mustHybridRecipient()
-	testX25519Recipient  = mustX25519Recipient()
-	testX25519Recipient2 = mustX25519Recipient()
+	testMLKEM768X25519Recipient    = mustMLKEM768X25519Recipient()
+	testMLKEM768X25519RecipientTwo = mustMLKEM768X25519Recipient()
+	testX25519Recipient            = mustX25519Recipient()
+	testX25519Recipient2           = mustX25519Recipient()
 )
 
 func validRawConfig() rawConfig {
 	return rawConfig{
-		Environment:       "test",
-		DatabaseURL:       "postgres://user:password@localhost:5432/app",
-		StorageTargetsRaw: validTargetsJSON,
-		Encryption:        "age-pq",
-		AgePQRecipients:   testPQRecipient,
-		Compression:       "gzip",
-		RunTimeout:        "6h",
-		LogLevel:          "info",
-		LogFormat:         "json",
+		Environment:              "test",
+		DatabaseURL:              "postgres://user:password@localhost:5432/app",
+		StorageTargetsRaw:        validTargetsJSON,
+		Encryption:               "ml-kem-768-x25519",
+		MLKEM768X25519Recipients: testMLKEM768X25519Recipient,
+		Compression:              "gzip",
+		RunTimeout:               "6h",
+		LogLevel:                 "info",
+		LogFormat:                "json",
 	}
 }
 
-func mustHybridRecipient() string {
+func mustMLKEM768X25519Recipient() string {
 	identity, err := agecrypto.GenerateHybridIdentity()
 	if err != nil {
 		panic(err)
@@ -79,11 +79,11 @@ func TestBuildConfig(t *testing.T) {
 		if cfg.Primary.Name != "primary" {
 			t.Fatalf("Primary.Name = %q, want primary", cfg.Primary.Name)
 		}
-		if cfg.Encryption != "age-pq" {
-			t.Fatalf("Encryption = %q, want age-pq", cfg.Encryption)
+		if cfg.Encryption != "ml-kem-768-x25519" {
+			t.Fatalf("Encryption = %q, want ml-kem-768-x25519", cfg.Encryption)
 		}
-		if !slices.Equal(cfg.Recipients, []string{testPQRecipient}) {
-			t.Fatalf("Recipients = %v, want [%s]", cfg.Recipients, testPQRecipient)
+		if !slices.Equal(cfg.Recipients, []string{testMLKEM768X25519Recipient}) {
+			t.Fatalf("Recipients = %v, want [%s]", cfg.Recipients, testMLKEM768X25519Recipient)
 		}
 		if cfg.RunTimeout != 6*time.Hour {
 			t.Fatalf("RunTimeout = %v, want 6h", cfg.RunTimeout)
@@ -92,7 +92,7 @@ func TestBuildConfig(t *testing.T) {
 
 	t.Run("non-selected recipient family produces a warning", func(t *testing.T) {
 		raw := validRawConfig()
-		raw.AgeX25519Raw = testX25519Recipient
+		raw.X25519Recipients = testX25519Recipient
 
 		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()})
 		if err != nil {
@@ -101,8 +101,8 @@ func TestBuildConfig(t *testing.T) {
 		if len(cfg.Warnings) != 1 {
 			t.Fatalf("len(Warnings) = %d, want 1", len(cfg.Warnings))
 		}
-		if !strings.Contains(cfg.Warnings[0], "AGE_X25519_RECIPIENTS") {
-			t.Fatalf("warning = %q, want AGE_X25519_RECIPIENTS", cfg.Warnings[0])
+		if !strings.HasPrefix(cfg.Warnings[0], "X25519_RECIPIENTS") {
+			t.Fatalf("warning = %q, want X25519_RECIPIENTS", cfg.Warnings[0])
 		}
 	})
 }
@@ -112,21 +112,17 @@ func TestBuildConfigIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generating hybrid identity: %v", err)
 	}
-	x25519Identity, err := agecrypto.GenerateX25519Identity()
-	if err != nil {
-		t.Fatalf("generating x25519 identity: %v", err)
-	}
 
 	t.Run("loads the selected identity", func(t *testing.T) {
 		raw := validRawConfig()
-		raw.AgePQIdentityFile = writeIdentityFile(t, hybridIdentity.String())
+		raw.MLKEM768X25519IdentityFile = writeIdentityFile(t, hybridIdentity.String())
 
 		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}})
 		if err != nil {
 			t.Fatalf("buildConfig() error = %v", err)
 		}
-		if cfg.IdentityFile != raw.AgePQIdentityFile {
-			t.Fatalf("IdentityFile = %q, want %q", cfg.IdentityFile, raw.AgePQIdentityFile)
+		if cfg.IdentityFile != raw.MLKEM768X25519IdentityFile {
+			t.Fatalf("IdentityFile = %q, want %q", cfg.IdentityFile, raw.MLKEM768X25519IdentityFile)
 		}
 	})
 
@@ -136,30 +132,22 @@ func TestBuildConfigIdentity(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects non-private permissions", func(t *testing.T) {
+	t.Run("accepts an unchecked identity path", func(t *testing.T) {
 		raw := validRawConfig()
-		raw.AgePQIdentityFile = writeIdentityFile(t, hybridIdentity.String())
-		if err := os.Chmod(raw.AgePQIdentityFile, 0o644); err != nil {
-			t.Fatalf("changing identity mode: %v", err)
+		raw.MLKEM768X25519IdentityFile = filepath.Join(t.TempDir(), "missing")
+
+		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}})
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
 		}
-
-		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}}); err == nil {
-			t.Fatal("buildConfig() error = nil, want an error")
-		}
-	})
-
-	t.Run("rejects an identity from another profile", func(t *testing.T) {
-		raw := validRawConfig()
-		raw.AgePQIdentityFile = writeIdentityFile(t, x25519Identity.String())
-
-		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}}); err == nil {
-			t.Fatal("buildConfig() error = nil, want an error")
+		if cfg.IdentityFile != raw.MLKEM768X25519IdentityFile {
+			t.Fatalf("IdentityFile = %q, want %q", cfg.IdentityFile, raw.MLKEM768X25519IdentityFile)
 		}
 	})
 
 	t.Run("ignores identity settings when not required", func(t *testing.T) {
 		raw := validRawConfig()
-		raw.AgePQIdentityFile = filepath.Join(t.TempDir(), "missing")
+		raw.MLKEM768X25519IdentityFile = filepath.Join(t.TempDir(), "missing")
 
 		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()})
 		if err != nil {
@@ -173,7 +161,7 @@ func TestBuildConfigIdentity(t *testing.T) {
 	t.Run("does not require DATABASE_URL for identity-only commands", func(t *testing.T) {
 		raw := validRawConfig()
 		raw.DatabaseURL = ""
-		raw.AgePQIdentityFile = writeIdentityFile(t, hybridIdentity.String())
+		raw.MLKEM768X25519IdentityFile = writeIdentityFile(t, hybridIdentity.String())
 
 		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}}); err != nil {
 			t.Fatalf("buildConfig() error = %v", err)
@@ -252,7 +240,7 @@ func TestValidateEnvironment(t *testing.T) {
 }
 
 func TestApplyOverrides(t *testing.T) {
-	encryption := "age-x25519"
+	encryption := "x25519"
 	compression := "zstd"
 	raw := validRawConfig()
 
@@ -328,7 +316,7 @@ func TestValidateTargets(t *testing.T) {
 	primary := StorageTarget{
 		Name:            "primary",
 		Role:            sharedConstants.StorageRolePrimary,
-		Provider:        sharedConstants.StorageProviderS3,
+		Provider:        StorageProviderS3,
 		Bucket:          "backups",
 		Region:          "us-east-1",
 		AccessKeyID:     "access",
@@ -342,19 +330,19 @@ func TestValidateTargets(t *testing.T) {
 		wantErr      bool
 	}{
 		{name: "one primary", targets: []StorageTarget{primary}},
-		{name: "one replica", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
-		{name: "two replicas", targets: []StorageTarget{primary, {Name: "replica-a", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}, {Name: "replica-b", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b2", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 2},
-		{name: "same destination as primary", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "same normalized destination", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "us-east-1", Endpoint: "https://s3.example/", Prefix: "/prod/app/", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "r", Endpoint: "https://s3.example", Prefix: "prod/app", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "same bucket different prefix", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "us-east-1", Prefix: "prod-a", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "backups", Region: "r", Prefix: "prod-b", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
+		{name: "one replica", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
+		{name: "two replicas", targets: []StorageTarget{primary, {Name: "replica-a", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}, {Name: "replica-b", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b2", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 2},
+		{name: "same destination as primary", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "backups", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "same normalized destination", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "backups", Region: "us-east-1", Endpoint: "https://s3.example/", Prefix: "/prod/app/", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "backups", Region: "r", Endpoint: "https://s3.example", Prefix: "prod/app", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "same bucket different prefix", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "backups", Region: "us-east-1", Prefix: "prod-a", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "backups", Region: "r", Prefix: "prod-b", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
 		{name: "duplicate name", targets: []StorageTarget{primary, primary}, wantErr: true},
-		{name: "no primary", targets: []StorageTarget{{Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "no primary", targets: []StorageTarget{{Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
 		{name: "multiple primaries", targets: []StorageTarget{primary, primary}, wantErr: true},
-		{name: "invalid role", targets: []StorageTarget{{Name: "other", Role: "other", Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "invalid role", targets: []StorageTarget{{Name: "other", Role: "other", Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
 		{name: "unsupported provider", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: "gcs", Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "missing bucket", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "invalid endpoint", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", Endpoint: "http://", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "prefix escapes namespace", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: sharedConstants.StorageProviderS3, Bucket: "b", Region: "r", Prefix: "prod/../other", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "missing bucket", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "invalid endpoint", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "b", Region: "r", Endpoint: "http://", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{name: "prefix escapes namespace", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "b", Region: "r", Prefix: "prod/../other", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
 	}
 
 	for _, test := range tests {
@@ -402,72 +390,66 @@ func TestValidatePrefix(t *testing.T) {
 
 func TestSelectRecipients(t *testing.T) {
 	tests := []struct {
-		name       string
-		encryption sharedConstants.EncryptionProfile
-		pqRaw      string
-		x25519Raw  string
-		want       []string
-		wantWarn   bool
-		wantErr    bool
+		name      string
+		algorithm sharedConstants.EncryptionAlgorithm
+		mlkemRaw  string
+		x25519Raw string
+		want      []string
+		wantWarn  bool
+		wantErr   bool
 	}{
 		{
-			name:       "post-quantum profile",
-			encryption: sharedConstants.EncryptionAgePQ,
-			pqRaw:      testPQRecipient + ", " + testPQRecipientTwo,
-			want:       []string{testPQRecipient, testPQRecipientTwo},
+			name:      "post-quantum algorithm",
+			algorithm: sharedConstants.EncryptionMLKEM768X25519,
+			mlkemRaw:  testMLKEM768X25519Recipient + ", " + testMLKEM768X25519RecipientTwo,
+			want:      []string{testMLKEM768X25519Recipient, testMLKEM768X25519RecipientTwo},
 		},
 		{
-			name:       "classical profile",
-			encryption: sharedConstants.EncryptionAgeX25519,
-			x25519Raw:  testX25519Recipient + " " + testX25519Recipient2,
-			want:       []string{testX25519Recipient, testX25519Recipient2},
+			name:      "classical algorithm",
+			algorithm: sharedConstants.EncryptionX25519,
+			x25519Raw: testX25519Recipient + " " + testX25519Recipient2,
+			want:      []string{testX25519Recipient, testX25519Recipient2},
 		},
 		{
-			name:       "duplicates removed",
-			encryption: sharedConstants.EncryptionAgePQ,
-			pqRaw:      testPQRecipient + ", " + testPQRecipient,
-			want:       []string{testPQRecipient},
+			name:      "duplicates removed",
+			algorithm: sharedConstants.EncryptionMLKEM768X25519,
+			mlkemRaw:  testMLKEM768X25519Recipient + ", " + testMLKEM768X25519Recipient,
+			want:      []string{testMLKEM768X25519Recipient},
 		},
 		{
-			name:       "ignored family warns",
-			encryption: sharedConstants.EncryptionAgePQ,
-			pqRaw:      testPQRecipient,
-			x25519Raw:  testX25519Recipient,
-			want:       []string{testPQRecipient},
-			wantWarn:   true,
+			name:      "ignored family warns",
+			algorithm: sharedConstants.EncryptionMLKEM768X25519,
+			mlkemRaw:  testMLKEM768X25519Recipient,
+			x25519Raw: testX25519Recipient,
+			want:      []string{testMLKEM768X25519Recipient},
+			wantWarn:  true,
 		},
 		{
-			name:       "missing selected family",
-			encryption: sharedConstants.EncryptionAgePQ,
-			x25519Raw:  testX25519Recipient,
-			wantErr:    true,
+			name:      "missing selected family",
+			algorithm: sharedConstants.EncryptionMLKEM768X25519,
+			x25519Raw: testX25519Recipient,
+			wantErr:   true,
 		},
 		{
-			name:       "unknown profile",
-			encryption: "aes",
-			pqRaw:      testPQRecipient,
-			wantErr:    true,
+			name:      "unknown algorithm",
+			algorithm: "aes",
+			mlkemRaw:  testMLKEM768X25519Recipient,
+			wantErr:   true,
 		},
 		{
-			name:       "invalid recipient syntax",
-			encryption: sharedConstants.EncryptionAgePQ,
-			pqRaw:      "not-a-recipient",
-			wantErr:    true,
-		},
-		{
-			name:       "wrong recipient family",
-			encryption: sharedConstants.EncryptionAgePQ,
-			pqRaw:      testX25519Recipient,
-			wantErr:    true,
+			name:      "does not validate recipient syntax",
+			algorithm: sharedConstants.EncryptionMLKEM768X25519,
+			mlkemRaw:  "not-a-recipient",
+			want:      []string{"not-a-recipient"},
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			recipients, warnings, err := selectRecipients(selectRecipientsArgs{
-				Encryption: test.encryption,
-				PQRaw:      test.pqRaw,
-				X25519Raw:  test.x25519Raw,
+				Algorithm:         test.algorithm,
+				MLKEM768X25519Raw: test.mlkemRaw,
+				X25519Raw:         test.x25519Raw,
 			})
 			if test.wantErr {
 				if err == nil {

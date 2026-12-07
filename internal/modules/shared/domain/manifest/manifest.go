@@ -23,6 +23,9 @@ const (
 	// ObjectKindManifest identifies the manifest object.
 	ObjectKindManifest = "manifest"
 
+	// ObjectKindOther identifies an object outside the canonical manifest kinds.
+	ObjectKindOther = "object"
+
 	// DumpFormatCustom identifies the pg_dump custom archive format.
 	DumpFormatCustom = "custom"
 )
@@ -38,16 +41,16 @@ type ManifestObject struct {
 
 // Manifest is the encrypted metadata document that commits a backup run.
 type Manifest struct {
-	SchemaVersion         int                               `json:"schema_version"`
-	RunID                 string                            `json:"run_id"`
-	CreatedAt             time.Time                         `json:"created_at"`
-	ToolVersion           string                            `json:"tool_version"`
-	PGDumpVersion         string                            `json:"pg_dump_version"`
-	DumpFormat            string                            `json:"dump_format"`
-	Compression           domainConstants.Compression       `json:"compression"`
-	Encryption            domainConstants.EncryptionProfile `json:"encryption"`
-	RecipientFingerprints []string                          `json:"recipient_fingerprints"`
-	Objects               []ManifestObject                  `json:"objects"`
+	SchemaVersion         int                                 `json:"schema_version"`
+	RunID                 string                              `json:"run_id"`
+	CreatedAt             time.Time                           `json:"created_at"`
+	ToolVersion           string                              `json:"tool_version"`
+	PGDumpVersion         string                              `json:"pg_dump_version"`
+	DumpFormat            string                              `json:"dump_format"`
+	Compression           domainConstants.Compression         `json:"compression"`
+	Encryption            domainConstants.EncryptionAlgorithm `json:"encryption"`
+	RecipientFingerprints []string                            `json:"recipient_fingerprints"`
+	Objects               []ManifestObject                    `json:"objects"`
 }
 
 // FindObjectArgs holds the inputs for FindObject.

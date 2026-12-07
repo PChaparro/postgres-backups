@@ -61,7 +61,7 @@ func (useCase *RestoreBackupUseCase) Execute(
 	decoded, err := useCase.manifests.Read(ctx, sharedManifest.ReadRequest{
 		Prefix:         request.Prefix,
 		RunID:          request.RunID,
-		Profile:        request.Profile,
+		Algorithm:      request.Algorithm,
 		IdentityFile:   request.IdentityFile,
 		ExpectedSHA256: request.ExpectedSHA256,
 		AllowUntrusted: request.AllowUntrusted,
@@ -91,7 +91,7 @@ func (useCase *RestoreBackupUseCase) Execute(
 	}); exists {
 		staged, stageErr := useCase.stager.Stage(ctx, backupobject.StageRequest{
 			Key:          globals.Key,
-			Profile:      request.Profile,
+			Algorithm:    request.Algorithm,
 			IdentityFile: request.IdentityFile,
 			Object:       globals,
 		})
@@ -117,7 +117,7 @@ func (useCase *RestoreBackupUseCase) Execute(
 	}
 	staged, err := useCase.stager.Stage(ctx, backupobject.StageRequest{
 		Key:          database.Key,
-		Profile:      request.Profile,
+		Algorithm:    request.Algorithm,
 		IdentityFile: request.IdentityFile,
 		Object:       database,
 	})

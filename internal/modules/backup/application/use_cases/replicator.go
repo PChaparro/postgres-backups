@@ -458,14 +458,5 @@ func copyObject(args copyObjectArgs) (int64, error) {
 
 // objectKind derives the manifest object kind from an object key.
 func objectKind(key string) string {
-	switch {
-	case strings.HasSuffix(key, "/database.dump.age") || key == "database.dump.age":
-		return domainManifest.ObjectKindDatabase
-	case strings.HasSuffix(key, "/globals.sql.age") || key == "globals.sql.age":
-		return domainManifest.ObjectKindGlobals
-	case strings.HasSuffix(key, "/manifest.json.age") || key == "manifest.json.age":
-		return domainManifest.ObjectKindManifest
-	default:
-		return "object"
-	}
+	return domainManifest.ObjectKindForKey(key)
 }

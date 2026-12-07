@@ -49,7 +49,7 @@ func (useCase *VerifyBackupUseCase) Execute(
 	decoded, err := useCase.manifests.Read(ctx, sharedManifest.ReadRequest{
 		Prefix:         request.Prefix,
 		RunID:          request.RunID,
-		Profile:        request.Profile,
+		Algorithm:      request.Algorithm,
 		IdentityFile:   request.IdentityFile,
 		ExpectedSHA256: request.ExpectedSHA256,
 		AllowUntrusted: request.AllowUntrusted,
@@ -93,7 +93,7 @@ func (useCase *VerifyBackupUseCase) verifyObject(
 ) (verifyDTO.VerifiedObject, error) {
 	staged, err := useCase.stager.Stage(ctx, backupobject.StageRequest{
 		Key:          args.Object.Key,
-		Profile:      args.Request.Profile,
+		Algorithm:    args.Request.Algorithm,
 		IdentityFile: args.Request.IdentityFile,
 		Object:       args.Object,
 	})

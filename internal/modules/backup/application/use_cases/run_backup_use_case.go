@@ -69,7 +69,7 @@ func (useCase *RunBackupUseCase) Execute(
 	})
 
 	fingerprints, err := useCase.encryptor.Fingerprints(sharedDefinitions.FingerprintRequest{
-		Profile:    request.Encryption,
+		Algorithm:  request.Encryption,
 		Recipients: request.Recipients,
 	})
 	if err != nil {
@@ -275,7 +275,7 @@ func (useCase *RunBackupUseCase) streamObject(
 	})
 
 	encryptedWriter, err := useCase.encryptor.Encrypt(ctx, sharedDefinitions.EncryptRequest{
-		Profile:     args.Request.Encryption,
+		Algorithm:   args.Request.Encryption,
 		Recipients:  args.Request.Recipients,
 		Destination: writer,
 	})
@@ -495,7 +495,7 @@ func (useCase *RunBackupUseCase) commitManifest(
 
 	var encrypted bytes.Buffer
 	writer, err := useCase.encryptor.Encrypt(ctx, sharedDefinitions.EncryptRequest{
-		Profile:     args.Request.Encryption,
+		Algorithm:   args.Request.Encryption,
 		Recipients:  args.Request.Recipients,
 		Destination: &encrypted,
 	})

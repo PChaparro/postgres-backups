@@ -12,7 +12,7 @@ import (
 type DecryptBackupRequest struct {
 	RunID          string
 	Prefix         string
-	Profile        domainConstants.EncryptionProfile
+	Algorithm      domainConstants.EncryptionAlgorithm
 	IdentityFile   string
 	ExpectedSHA256 string
 	AllowUntrusted bool

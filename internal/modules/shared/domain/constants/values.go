@@ -9,26 +9,26 @@ import (
 // RetentionMaxDays is the maximum retention window accepted by configuration.
 const RetentionMaxDays = 36500
 
-// EncryptionProfile identifies a supported age encryption profile.
-type EncryptionProfile string
+// EncryptionAlgorithm identifies a supported encryption algorithm.
+type EncryptionAlgorithm string
 
 const (
-	// EncryptionAgePQ identifies the post-quantum age profile.
-	EncryptionAgePQ EncryptionProfile = "age-pq"
+	// EncryptionMLKEM768X25519 identifies the post-quantum ML-KEM-768 + X25519 algorithm.
+	EncryptionMLKEM768X25519 EncryptionAlgorithm = "ml-kem-768-x25519"
 
-	// EncryptionAgeX25519 identifies the classical age profile.
-	EncryptionAgeX25519 EncryptionProfile = "age-x25519"
+	// EncryptionX25519 identifies the classical X25519 algorithm.
+	EncryptionX25519 EncryptionAlgorithm = "x25519"
 )
 
-// ParseEncryptionProfile normalizes and validates an encryption profile.
-func ParseEncryptionProfile(raw string) (EncryptionProfile, error) {
-	profile := EncryptionProfile(strings.ToLower(strings.TrimSpace(raw)))
+// ParseEncryptionAlgorithm normalizes and validates an encryption algorithm.
+func ParseEncryptionAlgorithm(raw string) (EncryptionAlgorithm, error) {
+	algorithm := EncryptionAlgorithm(strings.ToLower(strings.TrimSpace(raw)))
 
-	switch profile {
-	case EncryptionAgePQ, EncryptionAgeX25519:
-		return profile, nil
+	switch algorithm {
+	case EncryptionMLKEM768X25519, EncryptionX25519:
+		return algorithm, nil
 	default:
-		return "", fmt.Errorf("encryption profile must be age-pq or age-x25519")
+		return "", fmt.Errorf("encryption algorithm must be ml-kem-768-x25519 or x25519")
 	}
 }
 
@@ -66,14 +66,6 @@ const (
 
 	// StorageRoleReplica receives a copy of a committed run.
 	StorageRoleReplica StorageRole = "replica"
-)
-
-// StorageProvider identifies a supported object storage provider.
-type StorageProvider string
-
-const (
-	// StorageProviderS3 identifies an S3-compatible target.
-	StorageProviderS3 StorageProvider = "s3"
 )
 
 // Environment identifies the process runtime mode.

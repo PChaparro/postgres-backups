@@ -12,7 +12,7 @@ import (
 type RunBackupRequest struct {
 	DatabaseURL    string
 	Compression    domainConstants.Compression
-	Encryption     domainConstants.EncryptionProfile
+	Encryption     domainConstants.EncryptionAlgorithm
 	Recipients     []string
 	Prefix         string
 	ToolVersion    string

@@ -2,32 +2,33 @@ package constants
 
 import "testing"
 
-func TestParseEncryptionProfile(t *testing.T) {
+func TestParseEncryptionAlgorithm(t *testing.T) {
 	tests := []struct {
 		raw     string
-		want    EncryptionProfile
+		want    EncryptionAlgorithm
 		wantErr bool
 	}{
-		{raw: "age-pq", want: EncryptionAgePQ},
-		{raw: " AGE-X25519 ", want: EncryptionAgeX25519},
+		{raw: "ml-kem-768-x25519", want: EncryptionMLKEM768X25519},
+		{raw: " X25519 ", want: EncryptionX25519},
+		{raw: "age-pq", wantErr: true},
 		{raw: "aes", wantErr: true},
 		{raw: "", wantErr: true},
 	}
 
 	for _, test := range tests {
 		t.Run(test.raw, func(t *testing.T) {
-			got, err := ParseEncryptionProfile(test.raw)
+			got, err := ParseEncryptionAlgorithm(test.raw)
 			if test.wantErr {
 				if err == nil {
-					t.Fatal("ParseEncryptionProfile() error = nil, want an error")
+					t.Fatal("ParseEncryptionAlgorithm() error = nil, want an error")
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("ParseEncryptionProfile() error = %v", err)
+				t.Fatalf("ParseEncryptionAlgorithm() error = %v", err)
 			}
 			if got != test.want {
-				t.Fatalf("ParseEncryptionProfile() = %q, want %q", got, test.want)
+				t.Fatalf("ParseEncryptionAlgorithm() = %q, want %q", got, test.want)
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -10,10 +11,12 @@ import (
 	backupCLI "github.com/PChaparro/postgres-backups/internal/modules/backup/infrastructure/cli"
 	decryptCLI "github.com/PChaparro/postgres-backups/internal/modules/decrypt/infrastructure/cli"
 	restoreCLI "github.com/PChaparro/postgres-backups/internal/modules/restore/infrastructure/cli"
+	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 	sharedDefinitions "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
-	ageAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/age"
+	agemlkem768x25519 "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/agemlkem768x25519"
+	agex25519 "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/agex25519"
 	postgresAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/postgres"
 	s3Adapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/s3"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/logging"
@@ -39,8 +42,25 @@ func main() {
 			SecretAccessKey: target.SecretAccessKey,
 		})
 	}
-	newDecryptor := func() sharedDefinitions.Decryptor {
-		return ageAdapter.NewDecryptor()
+	newEncryptor := func(algorithm sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Encryptor, error) {
+		switch algorithm {
+		case sharedConstants.EncryptionX25519:
+			return agex25519.NewEncryptor(), nil
+		case sharedConstants.EncryptionMLKEM768X25519:
+			return agemlkem768x25519.NewEncryptor(), nil
+		default:
+			return nil, fmt.Errorf("unsupported encryption algorithm %q", algorithm)
+		}
+	}
+	newDecryptor := func(algorithm sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Decryptor, error) {
+		switch algorithm {
+		case sharedConstants.EncryptionX25519:
+			return agex25519.NewDecryptor(), nil
+		case sharedConstants.EncryptionMLKEM768X25519:
+			return agemlkem768x25519.NewDecryptor(), nil
+		default:
+			return nil, fmt.Errorf("unsupported encryption algorithm %q", algorithm)
+		}
 	}
 	newRestorer := func() sharedDefinitions.Restorer {
 		return postgresAdapter.NewRestorer()
@@ -53,10 +73,8 @@ func main() {
 			NewDumper: func() sharedDefinitions.Dumper {
 				return postgresAdapter.NewDumper()
 			},
-			NewEncryptor: func() sharedDefinitions.Encryptor {
-				return ageAdapter.NewEncryptor()
-			},
-			NewStore: newStore,
+			NewEncryptor: newEncryptor,
+			NewStore:     newStore,
 		}),
 		backupCLI.NewReplicateCommand(backupCLI.ReplicationDependencies{
 			NewStore: newStore,

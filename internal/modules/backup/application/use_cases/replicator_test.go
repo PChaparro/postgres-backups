@@ -181,7 +181,7 @@ func TestReplicateRunCopiesMissingObjectsAndIsIdempotent(t *testing.T) {
 	if len(result.Targets[0].ObjectsCopied) != 3 {
 		t.Fatalf("objects copied = %d, want 3", len(result.Targets[0].ObjectsCopied))
 	}
-	if got := target.putOrder[len(target.putOrder)-1]; got != "backup/"+testRunID+"/manifest.json.age" {
+	if got := target.putOrder[len(target.putOrder)-1]; got != "backup/"+testRunID+"/manifest.json.enc" {
 		t.Fatalf("last copied key = %q, want the manifest", got)
 	}
 	if _, exists := target.objects[sourceKeys.Database]; exists {

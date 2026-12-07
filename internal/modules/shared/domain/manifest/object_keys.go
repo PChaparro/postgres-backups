@@ -6,9 +6,9 @@ import (
 )
 
 const (
-	databaseObjectName = "database.dump.age"
-	globalsObjectName  = "globals.sql.age"
-	manifestObjectName = "manifest.json.age"
+	databaseObjectName = "database.dump.enc"
+	globalsObjectName  = "globals.sql.enc"
+	manifestObjectName = "manifest.json.enc"
 )
 
 // ObjectKeys holds the storage keys produced by one backup run.
@@ -48,4 +48,33 @@ func NewObjectKeys(args NewObjectKeysArgs) ObjectKeys {
 		Globals:  path.Join(base, globalsObjectName),
 		Manifest: path.Join(base, manifestObjectName),
 	}
+}
+
+// ObjectKindForKey returns the manifest object kind for a storage key.
+func ObjectKindForKey(key string) string {
+	switch {
+	case strings.HasSuffix(key, "/"+databaseObjectName) || key == databaseObjectName:
+		return ObjectKindDatabase
+	case strings.HasSuffix(key, "/"+globalsObjectName) || key == globalsObjectName:
+		return ObjectKindGlobals
+	case strings.HasSuffix(key, "/"+manifestObjectName) || key == manifestObjectName:
+		return ObjectKindManifest
+	default:
+		return ObjectKindOther
+	}
+}
+
+// RunPrefixFromManifestKey returns the run prefix for a canonical manifest key.
+func RunPrefixFromManifestKey(key string) (string, bool) {
+	suffix := "/" + manifestObjectName
+	if !strings.HasSuffix(key, suffix) {
+		return "", false
+	}
+
+	runPrefix := strings.TrimSuffix(key, suffix)
+	if runPrefix == "" {
+		return "", false
+	}
+
+	return runPrefix, true
 }

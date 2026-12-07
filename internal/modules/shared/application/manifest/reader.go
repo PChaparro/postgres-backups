@@ -47,7 +47,7 @@ func NewReader(args NewReaderArgs) *Reader {
 type ReadRequest struct {
 	Prefix         string
 	RunID          string
-	Profile        sharedConstants.EncryptionProfile
+	Algorithm      sharedConstants.EncryptionAlgorithm
 	IdentityFile   string
 	ExpectedSHA256 string
 	AllowUntrusted bool
@@ -90,10 +90,10 @@ func (reader *Reader) Read(ctx context.Context, request ReadRequest) (ReadResult
 	}
 
 	if err := validateManifest(validateManifestArgs{
-		Manifest: decoded,
-		Keys:     keys,
-		RunID:    request.RunID,
-		Profile:  request.Profile,
+		Manifest:  decoded,
+		Keys:      keys,
+		RunID:     request.RunID,
+		Algorithm: request.Algorithm,
 	}); err != nil {
 		return ReadResult{}, fmt.Errorf(
 			"%w: manifest for run %q: %w",
@@ -149,7 +149,7 @@ func (reader *Reader) ReadRaw(
 
 	decrypted := &boundedBuffer{limit: maxManifestSize}
 	if err := reader.decryptor.Decrypt(ctx, sharedDefinitions.DecryptRequest{
-		Profile:      request.Profile,
+		Algorithm:    request.Algorithm,
 		IdentityFile: request.IdentityFile,
 		Source:       object.Body,
 		Destination:  decrypted,
@@ -209,10 +209,10 @@ func validateTrustRequest(args trustRequestArgs) (bool, error) {
 
 // validateManifestArgs holds the inputs for validateManifest.
 type validateManifestArgs struct {
-	Manifest domainManifest.Manifest
-	Keys     domainManifest.ObjectKeys
-	RunID    string
-	Profile  sharedConstants.EncryptionProfile
+	Manifest  domainManifest.Manifest
+	Keys      domainManifest.ObjectKeys
+	RunID     string
+	Algorithm sharedConstants.EncryptionAlgorithm
 }
 
 // validateManifest rejects manifests that do not describe the requested run
@@ -244,11 +244,11 @@ func validateManifest(args validateManifestArgs) error {
 	if _, err := sharedConstants.ParseCompression(string(decoded.Compression)); err != nil {
 		return fmt.Errorf("compression: %w", err)
 	}
-	if decoded.Encryption != args.Profile {
+	if decoded.Encryption != args.Algorithm {
 		return fmt.Errorf(
-			"encryption profile %q does not match requested profile %q",
+			"encryption algorithm %q does not match requested algorithm %q",
 			decoded.Encryption,
-			args.Profile,
+			args.Algorithm,
 		)
 	}
 	if len(decoded.RecipientFingerprints) == 0 {

@@ -11,9 +11,7 @@ import (
 	"time"
 
 	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
-	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/ageidentity"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/endpoint"
-	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/recipient"
 	"github.com/joho/godotenv"
 	"github.com/kelseyhightower/envconfig"
 )
@@ -23,18 +21,26 @@ const (
 	StorageTargetsVersion = 1
 )
 
+// StorageProvider identifies a supported object storage provider.
+type StorageProvider string
+
+const (
+	// StorageProviderS3 identifies an S3-compatible target.
+	StorageProviderS3 StorageProvider = "s3"
+)
+
 // StorageTarget describes one S3-compatible destination.
 type StorageTarget struct {
-	Name            string                          `json:"name"`
-	Role            sharedConstants.StorageRole     `json:"role"`
-	Provider        sharedConstants.StorageProvider `json:"provider"`
-	Bucket          string                          `json:"bucket"`
-	Region          string                          `json:"region"`
-	Endpoint        string                          `json:"endpoint"`
-	Prefix          string                          `json:"prefix"`
-	ForcePathStyle  bool                            `json:"force_path_style"`
-	AccessKeyID     string                          `json:"access_key_id"`
-	SecretAccessKey string                          `json:"secret_access_key"`
+	Name            string                      `json:"name"`
+	Role            sharedConstants.StorageRole `json:"role"`
+	Provider        StorageProvider             `json:"provider"`
+	Bucket          string                      `json:"bucket"`
+	Region          string                      `json:"region"`
+	Endpoint        string                      `json:"endpoint"`
+	Prefix          string                      `json:"prefix"`
+	ForcePathStyle  bool                        `json:"force_path_style"`
+	AccessKeyID     string                      `json:"access_key_id"`
+	SecretAccessKey string                      `json:"secret_access_key"`
 }
 
 // StorageTargets is the versioned storage configuration.
@@ -50,7 +56,7 @@ type Config struct {
 	StorageTargets         StorageTargets
 	Primary                StorageTarget
 	Replicas               []StorageTarget
-	Encryption             sharedConstants.EncryptionProfile
+	Encryption             sharedConstants.EncryptionAlgorithm
 	Recipients             []string
 	IdentityFile           string
 	Compression            sharedConstants.Compression
@@ -103,26 +109,26 @@ type Overrides struct {
 }
 
 type rawConfig struct {
-	Environment            string `envconfig:"ENVIRONMENT" default:"development"`
-	DatabaseURL            string `envconfig:"DATABASE_URL"`
-	StorageTargetsRaw      string `envconfig:"STORAGE_TARGETS" required:"true"`
-	Encryption             string `envconfig:"ENCRYPTION" default:"age-pq"`
-	AgePQRecipients        string `envconfig:"AGE_PQ_RECIPIENTS"`
-	AgeX25519Raw           string `envconfig:"AGE_X25519_RECIPIENTS"`
-	AgePQIdentityFile      string `envconfig:"AGE_PQ_IDENTITY_FILE"`
-	AgeX25519IdentityFile  string `envconfig:"AGE_X25519_IDENTITY_FILE"`
-	Compression            string `envconfig:"COMPRESSION" default:"gzip"`
-	IncludeGlobals         bool   `envconfig:"INCLUDE_GLOBALS" default:"false"`
-	RestoreDatabaseURL     string `envconfig:"RESTORE_DATABASE_URL"`
-	TrustedManifestSHA256  string `envconfig:"TRUSTED_MANIFEST_SHA256"`
-	AllowUntrustedManifest bool   `envconfig:"ALLOW_UNTRUSTED_MANIFEST" default:"false"`
-	RunTimeout             string `envconfig:"RUN_TIMEOUT" default:"6h"`
-	RetentionEnabled       bool   `envconfig:"RETENTION_ENABLED" default:"true"`
-	RetentionDays          int    `envconfig:"RETENTION_DAYS" default:"30"`
-	RetentionMinCount      int    `envconfig:"RETENTION_MIN_COUNT" default:"7"`
-	RetentionDryRun        bool   `envconfig:"RETENTION_DRY_RUN" default:"false"`
-	LogLevel               string `envconfig:"LOG_LEVEL" default:"info"`
-	LogFormat              string `envconfig:"LOG_FORMAT" default:"json"`
+	Environment                string `envconfig:"ENVIRONMENT" default:"development"`
+	DatabaseURL                string `envconfig:"DATABASE_URL"`
+	StorageTargetsRaw          string `envconfig:"STORAGE_TARGETS" required:"true"`
+	Encryption                 string `envconfig:"ENCRYPTION" default:"ml-kem-768-x25519"`
+	X25519Recipients           string `envconfig:"X25519_RECIPIENTS"`
+	MLKEM768X25519Recipients   string `envconfig:"ML_KEM_768_X25519_RECIPIENTS"`
+	X25519IdentityFile         string `envconfig:"X25519_IDENTITY_FILE"`
+	MLKEM768X25519IdentityFile string `envconfig:"ML_KEM_768_X25519_IDENTITY_FILE"`
+	Compression                string `envconfig:"COMPRESSION" default:"gzip"`
+	IncludeGlobals             bool   `envconfig:"INCLUDE_GLOBALS" default:"false"`
+	RestoreDatabaseURL         string `envconfig:"RESTORE_DATABASE_URL"`
+	TrustedManifestSHA256      string `envconfig:"TRUSTED_MANIFEST_SHA256"`
+	AllowUntrustedManifest     bool   `envconfig:"ALLOW_UNTRUSTED_MANIFEST" default:"false"`
+	RunTimeout                 string `envconfig:"RUN_TIMEOUT" default:"6h"`
+	RetentionEnabled           bool   `envconfig:"RETENTION_ENABLED" default:"true"`
+	RetentionDays              int    `envconfig:"RETENTION_DAYS" default:"30"`
+	RetentionMinCount          int    `envconfig:"RETENTION_MIN_COUNT" default:"7"`
+	RetentionDryRun            bool   `envconfig:"RETENTION_DRY_RUN" default:"false"`
+	LogLevel                   string `envconfig:"LOG_LEVEL" default:"info"`
+	LogFormat                  string `envconfig:"LOG_FORMAT" default:"json"`
 }
 
 // Load reads, merges, and validates configuration from the environment and
@@ -240,9 +246,9 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 		return nil, err
 	}
 
-	var encryption sharedConstants.EncryptionProfile
+	var encryption sharedConstants.EncryptionAlgorithm
 	if requirements.Backup || requirements.Identity {
-		encryption, err = sharedConstants.ParseEncryptionProfile(raw.Encryption)
+		encryption, err = sharedConstants.ParseEncryptionAlgorithm(raw.Encryption)
 		if err != nil {
 			return nil, fmt.Errorf("ENCRYPTION: %w", err)
 		}
@@ -252,9 +258,9 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 	var warnings []string
 	if requirements.Recipients {
 		recipients, warnings, err = selectRecipients(selectRecipientsArgs{
-			Encryption: encryption,
-			PQRaw:      raw.AgePQRecipients,
-			X25519Raw:  raw.AgeX25519Raw,
+			Algorithm:         encryption,
+			MLKEM768X25519Raw: raw.MLKEM768X25519Recipients,
+			X25519Raw:         raw.X25519Recipients,
 		})
 		if err != nil {
 			return nil, err
@@ -262,10 +268,10 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 	}
 
 	identityFile, err := selectIdentityFile(selectIdentityFileArgs{
-		Encryption: encryption,
-		PQRaw:      raw.AgePQIdentityFile,
-		X25519Raw:  raw.AgeX25519IdentityFile,
-		Required:   requirements.Identity,
+		Algorithm:         encryption,
+		MLKEM768X25519Raw: raw.MLKEM768X25519IdentityFile,
+		X25519Raw:         raw.X25519IdentityFile,
+		Required:          requirements.Identity,
 	})
 	if err != nil {
 		return nil, err
@@ -504,7 +510,7 @@ func validateTarget(target StorageTarget) error {
 	if strings.TrimSpace(target.Name) == "" {
 		return fmt.Errorf("STORAGE_TARGETS target name is required")
 	}
-	if target.Provider != sharedConstants.StorageProviderS3 {
+	if target.Provider != StorageProviderS3 {
 		return fmt.Errorf("STORAGE_TARGETS target %q has unsupported provider %q", target.Name, target.Provider)
 	}
 	if strings.TrimSpace(target.Bucket) == "" {
@@ -569,40 +575,35 @@ func validatePrefix(raw string) error {
 
 // selectRecipientsArgs holds the inputs for selectRecipients.
 type selectRecipientsArgs struct {
-	Encryption sharedConstants.EncryptionProfile
-	PQRaw      string
-	X25519Raw  string
+	Algorithm         sharedConstants.EncryptionAlgorithm
+	MLKEM768X25519Raw string
+	X25519Raw         string
 }
 
-// selectRecipients validates the selected encryption profile and returns its
-// recipients. Recipients from the non-selected profile are ignored with a
-// warning so a leftover variable cannot silently change the profile.
+// selectRecipients returns the recipients for the selected encryption
+// algorithm. Recipients from the non-selected algorithm are ignored with a
+// warning so a leftover variable cannot silently change the algorithm.
+// Recipient cryptography is validated later by the encryption implementation.
 func selectRecipients(args selectRecipientsArgs) ([]string, []string, error) {
 	var selectedRaw string
 	var selectedName string
 	var ignoredRaw string
 	var ignoredName string
 
-	switch args.Encryption {
-	case sharedConstants.EncryptionAgePQ:
-		selectedRaw, selectedName = args.PQRaw, "AGE_PQ_RECIPIENTS"
-		ignoredRaw, ignoredName = args.X25519Raw, "AGE_X25519_RECIPIENTS"
-	case sharedConstants.EncryptionAgeX25519:
-		selectedRaw, selectedName = args.X25519Raw, "AGE_X25519_RECIPIENTS"
-		ignoredRaw, ignoredName = args.PQRaw, "AGE_PQ_RECIPIENTS"
+	switch args.Algorithm {
+	case sharedConstants.EncryptionMLKEM768X25519:
+		selectedRaw, selectedName = args.MLKEM768X25519Raw, "ML_KEM_768_X25519_RECIPIENTS"
+		ignoredRaw, ignoredName = args.X25519Raw, "X25519_RECIPIENTS"
+	case sharedConstants.EncryptionX25519:
+		selectedRaw, selectedName = args.X25519Raw, "X25519_RECIPIENTS"
+		ignoredRaw, ignoredName = args.MLKEM768X25519Raw, "ML_KEM_768_X25519_RECIPIENTS"
 	default:
-		return nil, nil, fmt.Errorf("ENCRYPTION must be age-pq or age-x25519")
+		return nil, nil, fmt.Errorf("ENCRYPTION must be ml-kem-768-x25519 or x25519")
 	}
 
 	recipients := splitRecipients(selectedRaw)
 	if len(recipients) == 0 {
 		return nil, nil, fmt.Errorf("%s must contain at least one recipient", selectedName)
-	}
-	if err := recipient.Validate(recipient.ParseArgs{
-		Profile:    args.Encryption,
-		Recipients: recipients,
-	}); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", selectedName, err)
 	}
 
 	var warnings []string
@@ -610,7 +611,7 @@ func selectRecipients(args selectRecipientsArgs) ([]string, []string, error) {
 		warnings = append(warnings, fmt.Sprintf(
 			"%s is set but ignored because ENCRYPTION=%s",
 			ignoredName,
-			args.Encryption,
+			args.Algorithm,
 		))
 	}
 
@@ -619,15 +620,16 @@ func selectRecipients(args selectRecipientsArgs) ([]string, []string, error) {
 
 // selectIdentityFileArgs holds the inputs for selectIdentityFile.
 type selectIdentityFileArgs struct {
-	Encryption sharedConstants.EncryptionProfile
-	PQRaw      string
-	X25519Raw  string
-	Required   bool
+	Algorithm         sharedConstants.EncryptionAlgorithm
+	MLKEM768X25519Raw string
+	X25519Raw         string
+	Required          bool
 }
 
-// selectIdentityFile returns and validates the identity file for the selected
-// encryption profile. Commands that do not consume a private identity ignore
-// identity settings entirely.
+// selectIdentityFile returns the identity file path for the selected encryption
+// algorithm. Commands that do not consume a private identity ignore identity
+// settings entirely. The path is only trimmed and required, the encryption
+// implementation validates its existence, permissions, and identity type.
 func selectIdentityFile(args selectIdentityFileArgs) (string, error) {
 	if !args.Required {
 		return "", nil
@@ -636,28 +638,18 @@ func selectIdentityFile(args selectIdentityFileArgs) (string, error) {
 	var selectedRaw string
 	var selectedName string
 
-	switch args.Encryption {
-	case sharedConstants.EncryptionAgePQ:
-		selectedRaw, selectedName = args.PQRaw, "AGE_PQ_IDENTITY_FILE"
-	case sharedConstants.EncryptionAgeX25519:
-		selectedRaw, selectedName = args.X25519Raw, "AGE_X25519_IDENTITY_FILE"
+	switch args.Algorithm {
+	case sharedConstants.EncryptionMLKEM768X25519:
+		selectedRaw, selectedName = args.MLKEM768X25519Raw, "ML_KEM_768_X25519_IDENTITY_FILE"
+	case sharedConstants.EncryptionX25519:
+		selectedRaw, selectedName = args.X25519Raw, "X25519_IDENTITY_FILE"
 	default:
-		return "", fmt.Errorf("ENCRYPTION must be age-pq or age-x25519")
+		return "", fmt.Errorf("ENCRYPTION must be ml-kem-768-x25519 or x25519")
 	}
 
 	selectedPath := strings.TrimSpace(selectedRaw)
 	if selectedPath == "" {
-		if args.Required {
-			return "", fmt.Errorf("%s is required", selectedName)
-		}
-		return "", nil
-	}
-
-	if err := ageidentity.Validate(ageidentity.LoadArgs{
-		Profile: args.Encryption,
-		Path:    selectedPath,
-	}); err != nil {
-		return "", fmt.Errorf("%s: %w", selectedName, err)
+		return "", fmt.Errorf("%s is required", selectedName)
 	}
 
 	return selectedPath, nil

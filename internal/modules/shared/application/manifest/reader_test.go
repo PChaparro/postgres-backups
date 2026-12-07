@@ -25,7 +25,7 @@ func validManifest() domainManifest.Manifest {
 		PGDumpVersion:         "pg_dump (PostgreSQL) 18.0",
 		DumpFormat:            domainManifest.DumpFormatCustom,
 		Compression:           sharedConstants.CompressionGzip,
-		Encryption:            sharedConstants.EncryptionAgePQ,
+		Encryption:            sharedConstants.EncryptionMLKEM768X25519,
 		RecipientFingerprints: []string{"0123456789abcdef"},
 		Objects: []domainManifest.ManifestObject{
 			{
@@ -86,10 +86,10 @@ func TestValidateManifest(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "different profile",
+			name: "different algorithm",
 			manifest: func() domainManifest.Manifest {
 				copy := valid
-				copy.Encryption = sharedConstants.EncryptionAgeX25519
+				copy.Encryption = sharedConstants.EncryptionX25519
 				return copy
 			}(),
 			wantErr: true,
@@ -117,7 +117,7 @@ func TestValidateManifest(t *testing.T) {
 			manifest: func() domainManifest.Manifest {
 				copy := valid
 				copy.Objects = append([]domainManifest.ManifestObject(nil), valid.Objects...)
-				copy.Objects[0].Key = "prod/app/other/database.dump.age"
+				copy.Objects[0].Key = "prod/app/other/database.dump.enc"
 				return copy
 			}(),
 			wantErr: true,
@@ -147,10 +147,10 @@ func TestValidateManifest(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			err := validateManifest(validateManifestArgs{
-				Manifest: test.manifest,
-				Keys:     keys,
-				RunID:    testRunID,
-				Profile:  sharedConstants.EncryptionAgePQ,
+				Manifest:  test.manifest,
+				Keys:      keys,
+				RunID:     testRunID,
+				Algorithm: sharedConstants.EncryptionMLKEM768X25519,
 			})
 			if test.wantErr && err == nil {
 				t.Fatal("validateManifest() error = nil, want an error")

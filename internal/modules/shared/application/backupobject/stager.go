@@ -41,7 +41,7 @@ func NewStager(args NewStagerArgs) *Stager {
 // StageRequest identifies one encrypted object and its manifest metadata.
 type StageRequest struct {
 	Key          string
-	Profile      sharedConstants.EncryptionProfile
+	Algorithm    sharedConstants.EncryptionAlgorithm
 	IdentityFile string
 	Object       domainManifest.ManifestObject
 }
@@ -166,7 +166,7 @@ func (stager *Stager) Stage(
 	hasher := sha256.New()
 	counter := &countingWriter{}
 	if err := stager.decryptor.Decrypt(ctx, sharedDefinitions.DecryptRequest{
-		Profile:      request.Profile,
+		Algorithm:    request.Algorithm,
 		IdentityFile: request.IdentityFile,
 		Source:       ciphertextInput,
 		Destination:  io.MultiWriter(plaintextFile, hasher, counter),

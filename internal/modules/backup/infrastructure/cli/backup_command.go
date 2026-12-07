@@ -10,6 +10,7 @@ import (
 	backupUseCases "github.com/PChaparro/postgres-backups/internal/modules/backup/application/use_cases"
 	backupDTO "github.com/PChaparro/postgres-backups/internal/modules/backup/domain/dto"
 	retentionUseCases "github.com/PChaparro/postgres-backups/internal/modules/retention/application/use_cases"
+	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 	sharedDefinitions "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
@@ -22,7 +23,7 @@ import (
 type Dependencies struct {
 	Version      string
 	NewDumper    func() sharedDefinitions.Dumper
-	NewEncryptor func() sharedDefinitions.Encryptor
+	NewEncryptor func(sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Encryptor, error)
 	NewStore     func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 }
 
@@ -45,7 +46,7 @@ func NewBackupCommand(dependencies Dependencies) *cobra.Command {
 		},
 	}
 
-	command.Flags().StringVar(&encryption, "encryption", "", "encryption profile: age-pq or age-x25519")
+	command.Flags().StringVar(&encryption, "encryption", "", "encryption algorithm: ml-kem-768-x25519 or x25519")
 	command.Flags().StringVar(&compression, "compression", "", "compression: gzip, zstd, or none")
 
 	return command
@@ -99,6 +100,14 @@ func runBackup(args runBackupArgs) error {
 		logger.Warn(warning)
 	}
 
+	encryptor, err := args.Dependencies.NewEncryptor(cfg.Encryption)
+	if err != nil {
+		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
+			Code: 1,
+			Err:  fmt.Errorf("creating encryptor: %w", err),
+		})
+	}
+
 	store, err := args.Dependencies.NewStore(cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
@@ -125,7 +134,7 @@ func runBackup(args runBackupArgs) error {
 
 	useCase := backupUseCases.NewRunBackupUseCase(backupUseCases.NewRunBackupUseCaseArgs{
 		Dumper:    args.Dependencies.NewDumper(),
-		Encryptor: args.Dependencies.NewEncryptor(),
+		Encryptor: encryptor,
 		Store:     store,
 		Replicas:  replicas,
 	})

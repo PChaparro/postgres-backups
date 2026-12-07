@@ -16,27 +16,27 @@ func TestNewObjectKeys(t *testing.T) {
 			name:        "empty prefix",
 			runID:       "20261205T030000Z-a1b2c3d4",
 			wantBase:    "20261205T030000Z-a1b2c3d4",
-			wantDB:      "20261205T030000Z-a1b2c3d4/database.dump.age",
-			wantGlobals: "20261205T030000Z-a1b2c3d4/globals.sql.age",
-			wantManual:  "20261205T030000Z-a1b2c3d4/manifest.json.age",
+			wantDB:      "20261205T030000Z-a1b2c3d4/database.dump.enc",
+			wantGlobals: "20261205T030000Z-a1b2c3d4/globals.sql.enc",
+			wantManual:  "20261205T030000Z-a1b2c3d4/manifest.json.enc",
 		},
 		{
 			name:        "nested prefix is cleaned",
 			prefix:      "/prod/app/",
 			runID:       "20261205T030000Z-a1b2c3d4",
 			wantBase:    "prod/app/20261205T030000Z-a1b2c3d4",
-			wantDB:      "prod/app/20261205T030000Z-a1b2c3d4/database.dump.age",
-			wantGlobals: "prod/app/20261205T030000Z-a1b2c3d4/globals.sql.age",
-			wantManual:  "prod/app/20261205T030000Z-a1b2c3d4/manifest.json.age",
+			wantDB:      "prod/app/20261205T030000Z-a1b2c3d4/database.dump.enc",
+			wantGlobals: "prod/app/20261205T030000Z-a1b2c3d4/globals.sql.enc",
+			wantManual:  "prod/app/20261205T030000Z-a1b2c3d4/manifest.json.enc",
 		},
 		{
 			name:        "root prefix behaves as empty",
 			prefix:      "/",
 			runID:       "run",
 			wantBase:    "run",
-			wantDB:      "run/database.dump.age",
-			wantGlobals: "run/globals.sql.age",
-			wantManual:  "run/manifest.json.age",
+			wantDB:      "run/database.dump.enc",
+			wantGlobals: "run/globals.sql.enc",
+			wantManual:  "run/manifest.json.enc",
 		},
 	}
 
@@ -55,6 +55,52 @@ func TestNewObjectKeys(t *testing.T) {
 			}
 			if keys.Manifest != test.wantManual {
 				t.Fatalf("Manifest = %q, want %q", keys.Manifest, test.wantManual)
+			}
+		})
+	}
+}
+
+func TestObjectKindForKey(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+		want string
+	}{
+		{name: "database with prefix", key: "backup/run/database.dump.enc", want: ObjectKindDatabase},
+		{name: "database at root", key: "database.dump.enc", want: ObjectKindDatabase},
+		{name: "globals with prefix", key: "backup/run/globals.sql.enc", want: ObjectKindGlobals},
+		{name: "manifest with prefix", key: "backup/run/manifest.json.enc", want: ObjectKindManifest},
+		{name: "unknown object", key: "backup/run/extra.bin", want: ObjectKindOther},
+		{name: "empty key", key: "", want: ObjectKindOther},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ObjectKindForKey(test.key); got != test.want {
+				t.Fatalf("ObjectKindForKey(%q) = %q, want %q", test.key, got, test.want)
+			}
+		})
+	}
+}
+
+func TestRunPrefixFromManifestKey(t *testing.T) {
+	tests := []struct {
+		name   string
+		key    string
+		want   string
+		wantOK bool
+	}{
+		{name: "nested prefix", key: "backup/run/manifest.json.enc", want: "backup/run", wantOK: true},
+		{name: "empty prefix", key: "manifest.json.enc", wantOK: false},
+		{name: "database key", key: "backup/run/database.dump.enc", wantOK: false},
+		{name: "old manifest key", key: "backup/run/manifest.json.age", wantOK: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, ok := RunPrefixFromManifestKey(test.key)
+			if got != test.want || ok != test.wantOK {
+				t.Fatalf("RunPrefixFromManifestKey(%q) = (%q, %t), want (%q, %t)", test.key, got, ok, test.want, test.wantOK)
 			}
 		})
 	}
