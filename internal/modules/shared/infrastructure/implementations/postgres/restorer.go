@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
+	"strings"
 
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 )
@@ -108,28 +110,77 @@ func (r *Restorer) RestoreGlobals(ctx context.Context, request definitions.Resto
 		})
 	}()
 
-	sqlFile, err := os.Open(request.SQLPath)
+	globalsFile, err := os.Open(request.SQLPath)
 	if err != nil {
 		return fmt.Errorf("open globals SQL: %w", err)
 	}
 	defer func() {
-		if closeErr := sqlFile.Close(); closeErr != nil {
+		if closeErr := globalsFile.Close(); closeErr != nil {
 			err = errors.Join(err, fmt.Errorf("close globals SQL: %w", closeErr))
 		}
 	}()
 
-	return runProcess(runProcessArgs{
-		ctx:       ctx,
-		program:   "psql",
-		arguments: []string{"--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=1"},
-		environment: buildChildEnv(buildChildEnvArgs{
-			parent:       os.Environ(),
-			settings:     settings,
-			passfilePath: passfilePath,
-		}),
-		stdin:  sqlFile,
-		stdout: io.Discard,
+	environment := buildChildEnv(buildChildEnvArgs{
+		parent:       os.Environ(),
+		settings:     settings,
+		passfilePath: passfilePath,
 	})
+
+	// Existing roles are allowed because a prepared target may already contain
+	// the grantor and the roles it administers. Any other psql error fails the
+	// restore, although psql may already have applied preceding statements.
+	stderr, err := runProcessCapture(runProcessArgs{
+		ctx:         ctx,
+		program:     "psql",
+		arguments:   []string{"--no-psqlrc", "--no-password", "--set=ON_ERROR_STOP=0"},
+		environment: withCLocale(environment),
+		stdin:       globalsFile,
+		stdout:      io.Discard,
+	})
+	if err != nil {
+		return err
+	}
+
+	return validateGlobalsStderr(stderr)
+}
+
+var duplicateRoleError = regexp.MustCompile(`^ERROR:\s+role\s+"(?:[^"]|"")*"\s+already exists$`)
+
+// validateGlobalsStderr accepts duplicate-role errors from a prepared target
+// and rejects every other psql error.
+func validateGlobalsStderr(stderr string) error {
+	if strings.Contains(stderr, "[stderr truncated]") {
+		return errors.New("psql stderr exceeded the capture limit")
+	}
+
+	for _, rawLine := range strings.Split(stderr, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if duplicateRoleError.MatchString(line) {
+			continue
+		}
+		if strings.HasPrefix(line, "ERROR:") || strings.HasPrefix(line, "FATAL:") {
+			return fmt.Errorf("psql reported an unexpected error: %s", line)
+		}
+	}
+
+	return nil
+}
+
+// withCLocale forces English PostgreSQL messages so stderr validation is
+// independent of the host locale.
+func withCLocale(environment []string) []string {
+	filtered := make([]string, 0, len(environment)+1)
+	for _, entry := range environment {
+		if strings.HasPrefix(entry, "LC_ALL=") || strings.HasPrefix(entry, "LANG=") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+
+	return append(filtered, "LC_ALL=C")
 }
 
 // ListTOC validates a plaintext custom-format dump by listing its table of contents.
@@ -163,6 +214,13 @@ type runProcessArgs struct {
 // runProcess executes one PostgreSQL tool and returns a contextual error with
 // its captured stderr.
 func runProcess(args runProcessArgs) error {
+	_, err := runProcessCapture(args)
+	return err
+}
+
+// runProcessCapture executes one PostgreSQL tool and returns its captured
+// stderr even when the command succeeds.
+func runProcessCapture(args runProcessArgs) (string, error) {
 	command := exec.CommandContext(args.ctx, args.program, args.arguments...)
 	command.Env = args.environment
 	command.Stdin = args.stdin
@@ -172,14 +230,14 @@ func runProcess(args runProcessArgs) error {
 	command.Stderr = stderr
 
 	if err := command.Run(); err != nil {
-		return waitError(waitErrorArgs{
+		return stderr.String(), waitError(waitErrorArgs{
 			program: args.program,
 			err:     err,
 			stderr:  stderr.String(),
 		})
 	}
 
-	return nil
+	return stderr.String(), nil
 }
 
 // joinPassfileRemovalArgs holds the inputs for joinPassfileRemoval.
