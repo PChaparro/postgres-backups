@@ -77,6 +77,12 @@ func GetLogger() *Logger {
 	return instance
 }
 
+// ResetForTests resets the singleton logger so tests can reconfigure it.
+func ResetForTests() {
+	instance = nil
+	once = sync.Once{}
+}
+
 // loggerBuildArgs holds the inputs for buildLogger.
 type loggerBuildArgs struct {
 	Level      zapcore.Level
