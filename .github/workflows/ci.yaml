@@ -1,0 +1,200 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main, development]
+  push:
+    branches: [main, development]
+  workflow_dispatch:
+    inputs:
+      all_postgres_versions:
+        description: Run E2E on PostgreSQL 16, 17, and 18
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Check formatting
+        run: make fmt-check
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+
+      - name: Test
+        run: make test
+
+      - name: Build
+        run: make build
+
+  vulnerabilities:
+    name: Vulnerabilities
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+
+      - name: Run govulncheck
+        run: govulncheck ./...
+
+  container:
+    name: Container
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg PG_MAJOR=18 \
+            --build-arg VERSION=ci \
+            -t postgres-backups:ci \
+            .
+
+      - name: Check PostgreSQL client tools
+        run: |
+          docker run --rm --entrypoint pg_dump postgres-backups:ci --version
+          docker run --rm --entrypoint pg_dumpall postgres-backups:ci --version
+          docker run --rm --entrypoint pg_restore postgres-backups:ci --version
+          docker run --rm --entrypoint psql postgres-backups:ci --version
+
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: postgres-backups:ci
+          format: cyclonedx-json
+          output-file: sbom.cyclonedx.json
+          artifact-name: sbom-cyclonedx
+          upload-artifact: true
+
+      - name: Scan image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: postgres-backups:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+  e2e-matrix:
+    name: Select E2E matrix
+    runs-on: ubuntu-24.04
+
+    outputs:
+      versions: ${{ steps.select.outputs.versions }}
+
+    steps:
+      - name: Select PostgreSQL versions
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ALL_VERSIONS: ${{ inputs.all_postgres_versions }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$ALL_VERSIONS" = "true" ]; then
+            echo 'versions=["16","17","18"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'versions=["18"]' >> "$GITHUB_OUTPUT"
+          fi
+
+  e2e:
+    name: E2E (PostgreSQL ${{ matrix.pg }})
+    needs: e2e-matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ${{ fromJSON(needs.e2e-matrix.outputs.versions) }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Install PostgreSQL client
+        run: |
+          # Fail fast and surface errors from any command in the pipeline.
+          set -euo pipefail
+          # Refresh the Ubuntu package index.
+          sudo apt-get update
+          # Install the tools needed to fetch and trust the PGDG signing key.
+          sudo apt-get install -y curl ca-certificates gnupg
+          # Create the directory that stores the PGDG keyring.
+          sudo install -d /usr/share/postgresql-common/pgdg
+          # Download the PostgreSQL archive signing key.
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/pgdg.asc
+          # Convert the armored key to the binary keyring expected by apt.
+          sudo gpg --batch --yes --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg /tmp/pgdg.asc
+          # Register the PGDG repository for this Ubuntu release.
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          # Refresh the package index with the PGDG repository included.
+          sudo apt-get update
+          # Install the PostgreSQL client matching the matrix major version.
+          sudo apt-get install -y postgresql-client-${{ matrix.pg }}
+
+      - name: Install age
+        run: |
+          curl -fsSL https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o /tmp/age.tar.gz
+          tar -xzf /tmp/age.tar.gz -C /tmp
+          sudo install /tmp/age/age /usr/local/bin/age
+          sudo install /tmp/age/age-keygen /usr/local/bin/age-keygen
+
+      - name: Run E2E suite
+        env:
+          E2E_PG_MAJOR: ${{ matrix.pg }}
+        run: |
+          export PATH=/usr/lib/postgresql/${{ matrix.pg }}/bin:$PATH
+          make test-e2e

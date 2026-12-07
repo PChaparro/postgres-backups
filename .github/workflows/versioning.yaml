@@ -1,0 +1,41 @@
+name: Versioning
+
+on:
+  push:
+    branches: [development]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: versioning-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PAT }}
+
+      - name: Configure Git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Install cocogitto
+        uses: baptiste0928/cargo-install@v3
+        with:
+          crate: cocogitto
+          version: 7.0.0
+
+      - name: Bump version
+        run: cog bump --auto --skip-ci
+
+      - name: Push commit and tags
+        run: git push --follow-tags

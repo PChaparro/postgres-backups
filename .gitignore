@@ -1,0 +1,10 @@
+bin/
+dist/
+coverage.out
+coverage-*.out
+.env
+.env.*
+!.env.example
+*.age
+*.dump
+*.log

@@ -1,0 +1,711 @@
+// Package config loads and validates process configuration.
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
+	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/endpoint"
+	"github.com/joho/godotenv"
+	"github.com/kelseyhightower/envconfig"
+)
+
+const (
+	// StorageTargetsVersion is the supported STORAGE_TARGETS schema version.
+	StorageTargetsVersion = 1
+)
+
+// StorageProvider identifies a supported object storage provider.
+type StorageProvider string
+
+const (
+	// StorageProviderS3 identifies an S3-compatible target.
+	StorageProviderS3 StorageProvider = "s3"
+)
+
+// AllStorageProviders lists every supported storage provider.
+var AllStorageProviders = []StorageProvider{
+	StorageProviderS3,
+}
+
+// StorageTarget describes one S3-compatible destination.
+type StorageTarget struct {
+	Name            string                      `json:"name"`
+	Role            sharedConstants.StorageRole `json:"role"`
+	Provider        StorageProvider             `json:"provider"`
+	Bucket          string                      `json:"bucket"`
+	Region          string                      `json:"region"`
+	Endpoint        string                      `json:"endpoint"`
+	Prefix          string                      `json:"prefix"`
+	ForcePathStyle  bool                        `json:"force_path_style"`
+	AccessKeyID     string                      `json:"access_key_id"`
+	SecretAccessKey string                      `json:"secret_access_key"`
+}
+
+// StorageTargets is the versioned storage configuration.
+type StorageTargets struct {
+	Version int             `json:"version"`
+	Targets []StorageTarget `json:"targets"`
+}
+
+// Config is the validated process configuration.
+type Config struct {
+	Environment            sharedConstants.Environment
+	DatabaseURL            string
+	StorageTargets         StorageTargets
+	Primary                StorageTarget
+	Replicas               []StorageTarget
+	Encryption             sharedConstants.EncryptionAlgorithm
+	Recipients             []string
+	IdentityFile           string
+	Compression            sharedConstants.Compression
+	IncludeGlobals         bool
+	RestoreDatabaseURL     string
+	TrustedManifestSHA256  string
+	AllowUntrustedManifest bool
+	RunTimeout             time.Duration
+	Retention              Retention
+	LogLevel               sharedConstants.LogLevel
+	LogFormat              sharedConstants.LogFormat
+	Warnings               []string
+}
+
+// Retention configures automatic deletion of expired backup runs.
+type Retention struct {
+	// Enabled turns retention on or off.
+	Enabled bool
+
+	// Days is the minimum age of a deletable run.
+	Days int
+
+	// MinCount is the minimum number of complete runs to keep.
+	MinCount int
+
+	// DryRun reports planned deletions without deleting anything.
+	DryRun bool
+}
+
+// Requirements declares which configuration groups a command consumes.
+type Requirements struct {
+	Backup        bool
+	Database      bool
+	Recipients    bool
+	Identity      bool
+	RestoreTarget bool
+	Retention     bool
+}
+
+// LoadArgs holds the command requirements and CLI overrides used by Load.
+type LoadArgs struct {
+	Requirements Requirements
+	Overrides    Overrides
+}
+
+// Overrides contains non-secret values supplied by CLI flags.
+type Overrides struct {
+	Encryption  *string
+	Compression *string
+}
+
+type rawConfig struct {
+	Environment                string `envconfig:"ENVIRONMENT" default:"development"`
+	DatabaseURL                string `envconfig:"DATABASE_URL"`
+	StorageTargetsRaw          string `envconfig:"STORAGE_TARGETS" required:"true"`
+	Encryption                 string `envconfig:"ENCRYPTION" default:"ml-kem-768-x25519"`
+	X25519Recipients           string `envconfig:"X25519_RECIPIENTS"`
+	MLKEM768X25519Recipients   string `envconfig:"ML_KEM_768_X25519_RECIPIENTS"`
+	X25519IdentityFile         string `envconfig:"X25519_IDENTITY_FILE"`
+	MLKEM768X25519IdentityFile string `envconfig:"ML_KEM_768_X25519_IDENTITY_FILE"`
+	Compression                string `envconfig:"COMPRESSION" default:"gzip"`
+	IncludeGlobals             bool   `envconfig:"INCLUDE_GLOBALS" default:"false"`
+	RestoreDatabaseURL         string `envconfig:"RESTORE_DATABASE_URL"`
+	TrustedManifestSHA256      string `envconfig:"TRUSTED_MANIFEST_SHA256"`
+	AllowUntrustedManifest     bool   `envconfig:"ALLOW_UNTRUSTED_MANIFEST" default:"false"`
+	RunTimeout                 string `envconfig:"RUN_TIMEOUT" default:"6h"`
+	RetentionEnabled           bool   `envconfig:"RETENTION_ENABLED" default:"true"`
+	RetentionDays              int    `envconfig:"RETENTION_DAYS" default:"30"`
+	RetentionMinCount          int    `envconfig:"RETENTION_MIN_COUNT" default:"7"`
+	RetentionDryRun            bool   `envconfig:"RETENTION_DRY_RUN" default:"false"`
+	LogLevel                   string `envconfig:"LOG_LEVEL" default:"info"`
+	LogFormat                  string `envconfig:"LOG_FORMAT" default:"json"`
+}
+
+// Load reads, merges, and validates configuration from the environment and
+// optional CLI overrides. It never returns an error containing secret values.
+func Load(args LoadArgs) (*Config, error) {
+	environment, err := configuredEnvironment()
+	if err != nil {
+		return nil, fmt.Errorf("ENVIRONMENT: %w", err)
+	}
+	loadDotEnv(environment)
+
+	var raw rawConfig
+	if err := envconfig.Process("", &raw); err != nil {
+		return nil, fmt.Errorf("reading environment configuration: %w", err)
+	}
+
+	applyOverrides(applyOverridesArgs{Raw: &raw, Overrides: args.Overrides})
+
+	cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: args.Requirements})
+	if err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+// configuredEnvironment returns the validated runtime mode.
+func configuredEnvironment() (sharedConstants.Environment, error) {
+	raw := strings.TrimSpace(os.Getenv("ENVIRONMENT"))
+	if raw == "" {
+		raw = string(sharedConstants.EnvironmentDevelopment)
+	}
+
+	return sharedConstants.ParseEnvironment(raw)
+}
+
+// validateEnvironment checks that the runtime mode is known.
+func validateEnvironment(environment sharedConstants.Environment) error {
+	switch environment {
+	case sharedConstants.EnvironmentDevelopment, sharedConstants.EnvironmentProduction, sharedConstants.EnvironmentTest:
+		return nil
+	default:
+		return fmt.Errorf("environment must be development, production, or test")
+	}
+}
+
+// loadDotEnv loads a local .env file only in development.
+func loadDotEnv(environment sharedConstants.Environment) {
+	if environment != sharedConstants.EnvironmentDevelopment {
+		return
+	}
+
+	_ = godotenv.Load(".env")
+}
+
+// applyOverridesArgs holds the inputs for applyOverrides.
+type applyOverridesArgs struct {
+	Raw       *rawConfig
+	Overrides Overrides
+}
+
+// applyOverrides applies CLI values after environment values.
+func applyOverrides(args applyOverridesArgs) {
+	if args.Overrides.Encryption != nil {
+		args.Raw.Encryption = *args.Overrides.Encryption
+	}
+	if args.Overrides.Compression != nil {
+		args.Raw.Compression = *args.Overrides.Compression
+	}
+}
+
+// buildConfigArgs holds the inputs for buildConfig.
+type buildConfigArgs struct {
+	Raw          rawConfig
+	Requirements Requirements
+}
+
+// buildConfig converts raw settings into a validated Config.
+func buildConfig(args buildConfigArgs) (*Config, error) {
+	raw := args.Raw
+	requirements := args.Requirements
+	environmentRaw := strings.TrimSpace(raw.Environment)
+	if environmentRaw == "" {
+		environmentRaw = string(sharedConstants.EnvironmentDevelopment)
+	}
+	environment, err := sharedConstants.ParseEnvironment(environmentRaw)
+	if err != nil {
+		return nil, fmt.Errorf("ENVIRONMENT: %w", err)
+	}
+
+	if requirements.Database {
+		if err := validateDatabaseURL(validateDatabaseURLArgs{
+			Setting: "DATABASE_URL",
+			Raw:     raw.DatabaseURL,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	if requirements.RestoreTarget {
+		if err := validateRestoreDatabaseURL(restoreDatabaseURLArgs{
+			RestoreURL:  raw.RestoreDatabaseURL,
+			DatabaseURL: raw.DatabaseURL,
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	targets, err := parseStorageTargets(raw.StorageTargetsRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	selection, err := validateTargets(targets)
+	if err != nil {
+		return nil, err
+	}
+
+	var encryption sharedConstants.EncryptionAlgorithm
+	if requirements.Backup || requirements.Identity {
+		encryption, err = sharedConstants.ParseEncryptionAlgorithm(raw.Encryption)
+		if err != nil {
+			return nil, fmt.Errorf("ENCRYPTION: %w", err)
+		}
+	}
+
+	var recipients []string
+	var warnings []string
+	if requirements.Recipients {
+		recipients, warnings, err = selectRecipients(selectRecipientsArgs{
+			Algorithm:         encryption,
+			MLKEM768X25519Raw: raw.MLKEM768X25519Recipients,
+			X25519Raw:         raw.X25519Recipients,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	identityFile, err := selectIdentityFile(selectIdentityFileArgs{
+		Algorithm:         encryption,
+		MLKEM768X25519Raw: raw.MLKEM768X25519IdentityFile,
+		X25519Raw:         raw.X25519IdentityFile,
+		Required:          requirements.Identity,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var compression sharedConstants.Compression
+	if requirements.Backup {
+		compression, err = sharedConstants.ParseCompression(raw.Compression)
+		if err != nil {
+			return nil, fmt.Errorf("COMPRESSION: %w", err)
+		}
+	}
+
+	timeout, err := parseRunTimeout(raw.RunTimeout)
+	if err != nil {
+		return nil, err
+	}
+
+	var retention Retention
+	if requirements.Retention {
+		retention = Retention{
+			Enabled:  raw.RetentionEnabled,
+			Days:     raw.RetentionDays,
+			MinCount: raw.RetentionMinCount,
+			DryRun:   raw.RetentionDryRun,
+		}
+		if err := validateRetention(retention); err != nil {
+			return nil, err
+		}
+	}
+
+	logLevel, err := validateLogLevel(raw.LogLevel)
+	if err != nil {
+		return nil, err
+	}
+
+	logFormat, err := validateLogFormat(raw.LogFormat)
+	if err != nil {
+		return nil, err
+	}
+
+	return &Config{
+		Environment:            environment,
+		DatabaseURL:            raw.DatabaseURL,
+		StorageTargets:         targets,
+		Primary:                selection.Primary,
+		Replicas:               selection.Replicas,
+		Encryption:             encryption,
+		Recipients:             recipients,
+		IdentityFile:           identityFile,
+		Compression:            compression,
+		IncludeGlobals:         requirements.Backup && raw.IncludeGlobals,
+		RestoreDatabaseURL:     raw.RestoreDatabaseURL,
+		TrustedManifestSHA256:  strings.TrimSpace(raw.TrustedManifestSHA256),
+		AllowUntrustedManifest: raw.AllowUntrustedManifest,
+		RunTimeout:             timeout,
+		Retention:              retention,
+		LogLevel:               logLevel,
+		LogFormat:              logFormat,
+		Warnings:               warnings,
+	}, nil
+}
+
+// validateRetention checks retention settings when retention is enabled.
+func validateRetention(policy Retention) error {
+	if !policy.Enabled {
+		return nil
+	}
+	if policy.Days < 1 {
+		return fmt.Errorf("RETENTION_DAYS must be at least 1")
+	}
+	if policy.Days > sharedConstants.RetentionMaxDays {
+		return fmt.Errorf("RETENTION_DAYS must be at most %d", sharedConstants.RetentionMaxDays)
+	}
+	if policy.MinCount < 1 {
+		return fmt.Errorf("RETENTION_MIN_COUNT must be at least 1")
+	}
+
+	return nil
+}
+
+// validateDatabaseURLArgs holds the inputs for validateDatabaseURL.
+type validateDatabaseURLArgs struct {
+	Setting string
+	Raw     string
+}
+
+// validateDatabaseURL checks that a configured database URL is a PostgreSQL
+// URL, naming the setting without revealing its value.
+func validateDatabaseURL(args validateDatabaseURLArgs) error {
+	setting := args.Setting
+	raw := strings.TrimSpace(args.Raw)
+	if raw == "" {
+		return fmt.Errorf("%s is required", setting)
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%s is not a valid URL", setting)
+	}
+	if parsed.Scheme != "postgres" && parsed.Scheme != "postgresql" {
+		return fmt.Errorf("%s must use the postgres or postgresql scheme", setting)
+	}
+	if parsed.Host == "" {
+		return fmt.Errorf("%s must include a host", setting)
+	}
+	if strings.Trim(parsed.Path, "/") == "" {
+		return fmt.Errorf("%s must include a database name", setting)
+	}
+
+	return nil
+}
+
+// restoreDatabaseURLArgs holds the inputs for validateRestoreDatabaseURL.
+type restoreDatabaseURLArgs struct {
+	RestoreURL  string
+	DatabaseURL string
+}
+
+// validateRestoreDatabaseURL validates the explicit restore target and
+// rejects a target that would restore over the configured source database.
+func validateRestoreDatabaseURL(args restoreDatabaseURLArgs) error {
+	if err := validateDatabaseURL(validateDatabaseURLArgs{
+		Setting: "RESTORE_DATABASE_URL",
+		Raw:     args.RestoreURL,
+	}); err != nil {
+		return err
+	}
+
+	if databaseURL := strings.TrimSpace(args.DatabaseURL); databaseURL != "" &&
+		databaseURL == strings.TrimSpace(args.RestoreURL) {
+		return fmt.Errorf("RESTORE_DATABASE_URL must differ from DATABASE_URL")
+	}
+
+	return nil
+}
+
+// parseStorageTargets decodes the versioned JSON storage configuration.
+func parseStorageTargets(raw string) (StorageTargets, error) {
+	var targets StorageTargets
+	if err := json.Unmarshal([]byte(raw), &targets); err != nil {
+		return StorageTargets{}, fmt.Errorf("STORAGE_TARGETS is not valid JSON")
+	}
+	if targets.Version != StorageTargetsVersion {
+		return StorageTargets{}, fmt.Errorf(
+			"STORAGE_TARGETS version must be %d",
+			StorageTargetsVersion,
+		)
+	}
+	if len(targets.Targets) == 0 {
+		return StorageTargets{}, fmt.Errorf("STORAGE_TARGETS must contain at least one target")
+	}
+
+	return targets, nil
+}
+
+// TargetSelection is the validated primary and replica configuration.
+type TargetSelection struct {
+	// Primary commits a backup run.
+	Primary StorageTarget
+
+	// Replicas receive copies of committed runs.
+	Replicas []StorageTarget
+}
+
+// validateTargets validates target fields and returns the single primary plus
+// any replicas.
+func validateTargets(targets StorageTargets) (TargetSelection, error) {
+	names := make(map[string]struct{}, len(targets.Targets))
+	locations := make(map[string]string, len(targets.Targets))
+	var selection TargetSelection
+
+	for index := range targets.Targets {
+		target := &targets.Targets[index]
+
+		if err := validateTarget(*target); err != nil {
+			return TargetSelection{}, err
+		}
+		target.Prefix = normalizePrefix(target.Prefix)
+		if _, exists := names[target.Name]; exists {
+			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS contains duplicate target name %q", target.Name)
+		}
+		names[target.Name] = struct{}{}
+
+		location := storageLocation(*target)
+		if other, exists := locations[location]; exists {
+			return TargetSelection{}, fmt.Errorf(
+				"STORAGE_TARGETS targets %q and %q resolve to the same storage location",
+				other,
+				target.Name,
+			)
+		}
+		locations[location] = target.Name
+
+		switch target.Role {
+		case sharedConstants.StorageRolePrimary:
+			if selection.Primary.Name != "" {
+				return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
+			}
+			selection.Primary = *target
+		case sharedConstants.StorageRoleReplica:
+			selection.Replicas = append(selection.Replicas, *target)
+		default:
+			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS target %q has invalid role %q", target.Name, target.Role)
+		}
+	}
+
+	if selection.Primary.Name == "" {
+		return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
+	}
+
+	return selection, nil
+}
+
+// storageLocation returns the normalized effective destination of a target.
+func storageLocation(target StorageTarget) string {
+	endpointValue := strings.TrimRight(strings.ToLower(strings.TrimSpace(target.Endpoint)), "/")
+	bucket := strings.TrimSpace(target.Bucket)
+	prefix := strings.Trim(strings.TrimSpace(target.Prefix), "/")
+	if prefix == "." {
+		prefix = ""
+	} else if prefix != "" {
+		prefix = path.Clean(prefix)
+	}
+
+	return strings.Join([]string{
+		string(target.Provider),
+		endpointValue,
+		bucket,
+		prefix,
+	}, "\x00")
+}
+
+// validateTarget checks one target's required fields and provider.
+func validateTarget(target StorageTarget) error {
+	if strings.TrimSpace(target.Name) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target name is required")
+	}
+	if !slices.Contains(AllStorageProviders, target.Provider) {
+		return fmt.Errorf("STORAGE_TARGETS target %q has unsupported provider %q", target.Name, target.Provider)
+	}
+	if strings.TrimSpace(target.Bucket) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q bucket is required", target.Name)
+	}
+	if strings.TrimSpace(target.Region) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q region is required", target.Name)
+	}
+	if strings.TrimSpace(target.AccessKeyID) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q access_key_id is required", target.Name)
+	}
+	if strings.TrimSpace(target.SecretAccessKey) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q secret_access_key is required", target.Name)
+	}
+	if err := endpoint.Validate(target.Endpoint); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q endpoint %w", target.Name, err)
+	}
+	if err := validatePrefix(target.Prefix); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q prefix %w", target.Name, err)
+	}
+
+	return nil
+}
+
+// normalizePrefix returns the canonical object prefix used by storage.
+func normalizePrefix(raw string) string {
+	prefix := strings.Trim(strings.TrimSpace(raw), "/")
+	if prefix == "" {
+		return ""
+	}
+	cleaned := path.Clean(prefix)
+	if cleaned == "." {
+		return ""
+	}
+
+	return cleaned
+}
+
+// validatePrefix rejects object prefixes that could escape the configured
+// namespace through parent-directory segments.
+func validatePrefix(raw string) error {
+	prefix := strings.TrimSpace(raw)
+	if prefix == "" {
+		return nil
+	}
+	if strings.ContainsRune(prefix, '\\') {
+		return fmt.Errorf("must not contain backslashes")
+	}
+
+	for _, segment := range strings.Split(prefix, "/") {
+		if segment == ".." {
+			return fmt.Errorf("must not contain parent-directory segments")
+		}
+	}
+
+	if cleaned := path.Clean(prefix); cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return fmt.Errorf("must stay within the configured namespace")
+	}
+
+	return nil
+}
+
+// selectRecipientsArgs holds the inputs for selectRecipients.
+type selectRecipientsArgs struct {
+	Algorithm         sharedConstants.EncryptionAlgorithm
+	MLKEM768X25519Raw string
+	X25519Raw         string
+}
+
+// selectRecipients returns the recipients for the selected encryption
+// algorithm. Recipients from the non-selected algorithm are ignored with a
+// warning so a leftover variable cannot silently change the algorithm.
+// Recipient cryptography is validated later by the encryption implementation.
+func selectRecipients(args selectRecipientsArgs) ([]string, []string, error) {
+	var selectedRaw string
+	var selectedName string
+	var ignoredRaw string
+	var ignoredName string
+
+	switch args.Algorithm {
+	case sharedConstants.EncryptionMLKEM768X25519:
+		selectedRaw, selectedName = args.MLKEM768X25519Raw, "ML_KEM_768_X25519_RECIPIENTS"
+		ignoredRaw, ignoredName = args.X25519Raw, "X25519_RECIPIENTS"
+	case sharedConstants.EncryptionX25519:
+		selectedRaw, selectedName = args.X25519Raw, "X25519_RECIPIENTS"
+		ignoredRaw, ignoredName = args.MLKEM768X25519Raw, "ML_KEM_768_X25519_RECIPIENTS"
+	default:
+		return nil, nil, fmt.Errorf("ENCRYPTION must be ml-kem-768-x25519 or x25519")
+	}
+
+	recipients := splitRecipients(selectedRaw)
+	if len(recipients) == 0 {
+		return nil, nil, fmt.Errorf("%s must contain at least one recipient", selectedName)
+	}
+
+	var warnings []string
+	if strings.TrimSpace(ignoredRaw) != "" {
+		warnings = append(warnings, fmt.Sprintf(
+			"%s is set but ignored because ENCRYPTION=%s",
+			ignoredName,
+			args.Algorithm,
+		))
+	}
+
+	return recipients, warnings, nil
+}
+
+// selectIdentityFileArgs holds the inputs for selectIdentityFile.
+type selectIdentityFileArgs struct {
+	Algorithm         sharedConstants.EncryptionAlgorithm
+	MLKEM768X25519Raw string
+	X25519Raw         string
+	Required          bool
+}
+
+// selectIdentityFile returns the identity file path for the selected encryption
+// algorithm. Commands that do not consume a private identity ignore identity
+// settings entirely. The path is only trimmed and required, the encryption
+// implementation validates its existence, permissions, and identity type.
+func selectIdentityFile(args selectIdentityFileArgs) (string, error) {
+	if !args.Required {
+		return "", nil
+	}
+
+	var selectedRaw string
+	var selectedName string
+
+	switch args.Algorithm {
+	case sharedConstants.EncryptionMLKEM768X25519:
+		selectedRaw, selectedName = args.MLKEM768X25519Raw, "ML_KEM_768_X25519_IDENTITY_FILE"
+	case sharedConstants.EncryptionX25519:
+		selectedRaw, selectedName = args.X25519Raw, "X25519_IDENTITY_FILE"
+	default:
+		return "", fmt.Errorf("ENCRYPTION must be ml-kem-768-x25519 or x25519")
+	}
+
+	selectedPath := strings.TrimSpace(selectedRaw)
+	if selectedPath == "" {
+		return "", fmt.Errorf("%s is required", selectedName)
+	}
+
+	return selectedPath, nil
+}
+
+// splitRecipients splits comma, whitespace, and newline separated recipients.
+func splitRecipients(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+
+	seen := make(map[string]struct{}, len(parts))
+	recipients := make([]string, 0, len(parts))
+	for _, part := range parts {
+		recipient := strings.TrimSpace(part)
+		if recipient == "" {
+			continue
+		}
+		if _, exists := seen[recipient]; exists {
+			continue
+		}
+		seen[recipient] = struct{}{}
+		recipients = append(recipients, recipient)
+	}
+
+	return recipients
+}
+
+// validateCompression checks the supported pg_dump compression modes.
+func validateCompression(compression string) error {
+	_, err := sharedConstants.ParseCompression(compression)
+	return err
+}
+
+// parseRunTimeout parses the configured run timeout.
+func parseRunTimeout(raw string) (time.Duration, error) {
+	timeout, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || timeout <= 0 {
+		return 0, fmt.Errorf("RUN_TIMEOUT must be a positive duration")
+	}
+
+	return timeout, nil
+}
+
+// validateLogLevel normalizes and checks the log level.
+func validateLogLevel(raw string) (sharedConstants.LogLevel, error) {
+	return sharedConstants.ParseLogLevel(raw)
+}
+
+// validateLogFormat normalizes and checks the log format.
+func validateLogFormat(raw string) (sharedConstants.LogFormat, error) {
+	return sharedConstants.ParseLogFormat(raw)
+}
