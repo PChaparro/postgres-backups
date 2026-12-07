@@ -5,6 +5,13 @@ on:
     branches: [main, development]
   push:
     branches: [main, development]
+  workflow_dispatch:
+    inputs:
+      all_postgres_versions:
+        description: Run E2E on PostgreSQL 16, 17, and 18
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -116,14 +123,35 @@ jobs:
           vuln-type: os,library
           severity: HIGH,CRITICAL
 
+  e2e-matrix:
+    name: Select E2E matrix
+    runs-on: ubuntu-24.04
+
+    outputs:
+      versions: ${{ steps.select.outputs.versions }}
+
+    steps:
+      - name: Select PostgreSQL versions
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ALL_VERSIONS: ${{ inputs.all_postgres_versions }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$ALL_VERSIONS" = "true" ]; then
+            echo 'versions=["16","17","18"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'versions=["18"]' >> "$GITHUB_OUTPUT"
+          fi
+
   e2e:
     name: E2E (PostgreSQL ${{ matrix.pg }})
+    needs: e2e-matrix
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        pg: [16, 17, 18]
+        pg: ${{ fromJSON(needs.e2e-matrix.outputs.versions) }}
     steps:
       - uses: actions/checkout@v6
 
@@ -138,12 +166,23 @@ jobs:
 
       - name: Install PostgreSQL client
         run: |
+          # Fail fast and surface errors from any command in the pipeline.
+          set -euo pipefail
+          # Refresh the Ubuntu package index.
           sudo apt-get update
+          # Install the tools needed to fetch and trust the PGDG signing key.
           sudo apt-get install -y curl ca-certificates gnupg
+          # Create the directory that stores the PGDG keyring.
           sudo install -d /usr/share/postgresql-common/pgdg
-          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] http://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          # Download the PostgreSQL archive signing key.
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /tmp/pgdg.asc
+          # Convert the armored key to the binary keyring expected by apt.
+          sudo gpg --batch --yes --dearmor -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg /tmp/pgdg.asc
+          # Register the PGDG repository for this Ubuntu release.
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          # Refresh the package index with the PGDG repository included.
           sudo apt-get update
+          # Install the PostgreSQL client matching the matrix major version.
           sudo apt-get install -y postgresql-client-${{ matrix.pg }}
 
       - name: Install age
