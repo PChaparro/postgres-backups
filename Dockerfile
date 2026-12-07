@@ -44,9 +44,14 @@ FROM ${PG_IMAGE} AS postgres-clients
 ARG PG_MAJOR=18
 
 ## Collect the client binaries and the shared libraries the runtime does not provide.
-### The distroless Debian 13 runtime provides glibc, the dynamic loader, OpenSSL,
-### zlib, and zstd. Preserve its versions so package metadata and loaded libraries
-### stay consistent; copy only the remaining dependencies from the PostgreSQL stage.
+### For each client: copy the executable, ask ldd for its resolved libraries, and
+### stage only the libraries that are not already supplied by distroless.
+### Skipping glibc and the loader keeps the runtime ABI and package metadata aligned.
+### Skipping OpenSSL, zlib, and zstd keeps the runtime-provided versions and their
+### package metadata aligned with the libraries actually loaded. Use cp -L because
+### ldd may report symlinked library paths. Debian uses usrmerge, so /lib is a
+### symlink to /usr/lib: rewrite /lib paths to /usr/lib so Docker merges into the
+### real directory instead of the symlink.
 RUN set -eux; \
     mkdir -p /out/bin /out/root; \
     for binary in pg_dump pg_dumpall pg_restore psql; do \
@@ -61,8 +66,12 @@ RUN set -eux; \
                         continue \
                         ;; \
                 esac; \
-                mkdir -p "/out/root$(dirname "${library}")"; \
-                cp -L "${library}" "/out/root${library}"; \
+                destination="${library}"; \
+                case "${destination}" in \
+                    /lib/*) destination="/usr${destination}" ;; \
+                esac; \
+                mkdir -p "/out/root$(dirname "${destination}")"; \
+                cp -L "${library}" "/out/root${destination}"; \
             done; \
     done
 
