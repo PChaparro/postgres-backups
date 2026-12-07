@@ -20,6 +20,8 @@ Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulti
 | Document | Contents |
 | --- | --- |
 | [`docs/commands/README.md`](docs/commands/README.md) | Index of command documentation. |
+| [`docs/operations.md`](docs/operations.md) | Operational runbook: scheduling, monitoring, retention, repair, recovery, and key management. |
+| [`docs/development.md`](docs/development.md) | Local development setup, Make targets, tests, formatting, and tooling. |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution workflow, architecture rules, commit conventions. |
 
 ### Commands
