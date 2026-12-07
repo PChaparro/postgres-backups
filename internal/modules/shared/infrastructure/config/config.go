@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,11 @@ const (
 	// StorageProviderS3 identifies an S3-compatible target.
 	StorageProviderS3 StorageProvider = "s3"
 )
+
+// AllStorageProviders lists every supported storage provider.
+var AllStorageProviders = []StorageProvider{
+	StorageProviderS3,
+}
 
 // StorageTarget describes one S3-compatible destination.
 type StorageTarget struct {
@@ -510,7 +516,7 @@ func validateTarget(target StorageTarget) error {
 	if strings.TrimSpace(target.Name) == "" {
 		return fmt.Errorf("STORAGE_TARGETS target name is required")
 	}
-	if target.Provider != StorageProviderS3 {
+	if !slices.Contains(AllStorageProviders, target.Provider) {
 		return fmt.Errorf("STORAGE_TARGETS target %q has unsupported provider %q", target.Name, target.Provider)
 	}
 	if strings.TrimSpace(target.Bucket) == "" {

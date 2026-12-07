@@ -3,6 +3,7 @@ package constants
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -20,16 +21,19 @@ const (
 	EncryptionX25519 EncryptionAlgorithm = "x25519"
 )
 
+// AllEncryptionAlgorithms lists every supported encryption algorithm.
+var AllEncryptionAlgorithms = []EncryptionAlgorithm{
+	EncryptionMLKEM768X25519,
+	EncryptionX25519,
+}
+
 // ParseEncryptionAlgorithm normalizes and validates an encryption algorithm.
 func ParseEncryptionAlgorithm(raw string) (EncryptionAlgorithm, error) {
 	algorithm := EncryptionAlgorithm(strings.ToLower(strings.TrimSpace(raw)))
-
-	switch algorithm {
-	case EncryptionMLKEM768X25519, EncryptionX25519:
+	if slices.Contains(AllEncryptionAlgorithms, algorithm) {
 		return algorithm, nil
-	default:
-		return "", fmt.Errorf("encryption algorithm must be ml-kem-768-x25519 or x25519")
 	}
+	return "", fmt.Errorf("encryption algorithm must be ml-kem-768-x25519 or x25519")
 }
 
 // Compression identifies a supported pg_dump compression mode.

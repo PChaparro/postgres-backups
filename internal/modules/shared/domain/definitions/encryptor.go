@@ -28,7 +28,7 @@ type FingerprintRequest struct {
 	Recipients []string
 }
 
-// Encryptor encrypts streams with age.
+// Encryptor encrypts streams with the selected algorithm.
 type Encryptor interface {
 	// Encrypt returns a writer that encrypts into the request destination.
 	Encrypt(ctx context.Context, request EncryptRequest) (io.WriteCloser, error)
