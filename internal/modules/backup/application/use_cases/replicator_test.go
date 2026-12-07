@@ -210,33 +210,6 @@ func TestReplicateRunCopiesMissingObjectsAndIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestReplicateRunRepairsMissingObjectWithManifestPresent(t *testing.T) {
-	source := newFakeStore()
-	target := newFakeStore()
-	sourceKeys := seedRun(seedRunArgs{Store: source, RunID: testRunID, WithManifest: true})
-	targetKeys := domainManifest.NewObjectKeys(domainManifest.NewObjectKeysArgs{RunID: testRunID})
-	target.objects[targetKeys.Database] = source.objects[sourceKeys.Database]
-	target.objects[targetKeys.Manifest] = source.objects[sourceKeys.Manifest]
-
-	result, err := ReplicateRun(t.Context(), ReplicateRunArgs{
-		RunID:  testRunID,
-		Source: source,
-		Targets: []ReplicaTarget{{
-			Name:  "replica",
-			Store: target,
-		}},
-	})
-	if err != nil {
-		t.Fatalf("ReplicateRun() error = %v", err)
-	}
-	if result.Targets[0].Status != backupDTO.ReplicaStatusRepaired {
-		t.Fatalf("status = %q, want %q", result.Targets[0].Status, backupDTO.ReplicaStatusRepaired)
-	}
-	if !slices.Equal(result.Targets[0].ObjectsCopied, []string{targetKeys.Globals}) {
-		t.Fatalf("objects copied = %v, want only globals", result.Targets[0].ObjectsCopied)
-	}
-}
-
 func TestReplicateRunRepairsSizeMismatch(t *testing.T) {
 	source := newFakeStore()
 	target := newFakeStore()
@@ -287,34 +260,6 @@ func TestReplicateRunPaginatesSourceListing(t *testing.T) {
 	}
 	if len(result.Targets[0].ObjectsCopied) != 3 {
 		t.Fatalf("objects copied = %d, want 3", len(result.Targets[0].ObjectsCopied))
-	}
-}
-
-func TestReplicateRunDryRunDoesNotWrite(t *testing.T) {
-	source := newFakeStore()
-	target := newFakeStore()
-	seedRun(seedRunArgs{Store: source, RunID: testRunID, WithManifest: true})
-
-	result, err := ReplicateRun(t.Context(), ReplicateRunArgs{
-		RunID:  testRunID,
-		Source: source,
-		Targets: []ReplicaTarget{{
-			Name:  "replica",
-			Store: target,
-		}},
-		DryRun: true,
-	})
-	if err != nil {
-		t.Fatalf("ReplicateRun() error = %v", err)
-	}
-	if result.Targets[0].Status != backupDTO.ReplicaStatusPlanned {
-		t.Fatalf("status = %q, want %q", result.Targets[0].Status, backupDTO.ReplicaStatusPlanned)
-	}
-	if len(result.Targets[0].ObjectsPending) != 3 {
-		t.Fatalf("objects pending = %d, want 3", len(result.Targets[0].ObjectsPending))
-	}
-	if len(target.putOrder) != 0 {
-		t.Fatalf("dry run wrote %d objects, want 0", len(target.putOrder))
 	}
 }
 

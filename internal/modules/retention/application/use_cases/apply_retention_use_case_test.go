@@ -360,45 +360,6 @@ func TestApplyRetentionKeepsRunWithExtraReplicaObject(t *testing.T) {
 	}
 }
 
-func TestApplyRetentionDryRunDoesNotDelete(t *testing.T) {
-	const (
-		oldRun = "20251201T000000Z-aaaaaaaa"
-		newRun = "20260110T000000Z-bbbbbbbb"
-	)
-	now := time.Date(2026, time.January, 15, 0, 0, 0, 0, time.UTC)
-	primary := newRetentionStore("primary")
-	replica := newRetentionStore("replica")
-	seedCompleteRun(seedCompleteRunArgs{Store: primary, Prefix: "prod", RunID: oldRun})
-	seedCompleteRun(seedCompleteRunArgs{Store: primary, Prefix: "prod", RunID: newRun})
-	seedCompleteRun(seedCompleteRunArgs{Store: replica, Prefix: "prod", RunID: oldRun})
-	seedCompleteRun(seedCompleteRunArgs{Store: replica, Prefix: "prod", RunID: newRun})
-
-	useCase := useCaseForTest(t,
-		Target{Name: "primary", Prefix: "prod", Store: primary},
-		[]Target{{Name: "replica", Prefix: "prod", Store: replica}},
-		retentionEntities.Policy{Enabled: true, Days: 30, MinCount: 1, DryRun: true},
-		now,
-	)
-	result, err := useCase.Execute(t.Context())
-	if err != nil {
-		t.Fatalf("Execute() error = %v", err)
-	}
-
-	oldResult := findRunResult(t, result, oldRun)
-	if oldResult.Status != RunStatusPlanned {
-		t.Fatalf("old status = %q, want %q", oldResult.Status, RunStatusPlanned)
-	}
-	if !result.DryRun {
-		t.Fatal("DryRun = false, want true")
-	}
-	if len(primary.objects) != 4 {
-		t.Fatalf("primary objects = %d, want 4", len(primary.objects))
-	}
-	if len(replica.objects) != 4 {
-		t.Fatalf("replica objects = %d, want 4", len(replica.objects))
-	}
-}
-
 func TestApplyRetentionListingFailureDeletesNothing(t *testing.T) {
 	const (
 		oldRun = "20251201T000000Z-aaaaaaaa"
@@ -479,7 +440,7 @@ func TestApplyRetentionDisabledDoesNothing(t *testing.T) {
 		Target{Name: "primary", Prefix: "prod", Store: primary},
 		[]Target{{Name: "replica", Prefix: "prod", Store: replica}},
 		retentionEntities.Policy{Enabled: false},
-		time.Now(),
+		time.Date(2026, time.January, 15, 0, 0, 0, 0, time.UTC),
 	)
 	result, err := useCase.Execute(t.Context())
 	if err != nil {

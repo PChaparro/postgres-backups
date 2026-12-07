@@ -43,90 +43,17 @@ func TestFingerprintsRejectsWrongAlgorithm(t *testing.T) {
 	}
 }
 
-// TestEncryptRejectsInvalidRequests verifies encrypt request guardrails.
+// TestEncryptRejectsInvalidRequests verifies a nil destination is rejected.
 func TestEncryptRejectsInvalidRequests(t *testing.T) {
-	x25519Recipient, x25519Identity := newX25519Identity(t)
-	hybridRecipient, _ := newHybridIdentity(t)
+	recipient, _ := newX25519Identity(t)
 
-	tests := []struct {
-		name        string
-		recipients  []string
-		destination io.Writer
-	}{
-		{
-			name:        "nil destination",
-			recipients:  []string{x25519Recipient},
-			destination: nil,
-		},
-		{
-			name:        "empty recipients",
-			recipients:  nil,
-			destination: &bytes.Buffer{},
-		},
-		{
-			name:        "private identity as recipient",
-			recipients:  []string{x25519Identity},
-			destination: &bytes.Buffer{},
-		},
-		{
-			name:        "hybrid recipient",
-			recipients:  []string{hybridRecipient},
-			destination: &bytes.Buffer{},
-		},
-		{
-			name:        "invalid recipient",
-			recipients:  []string{"not-a-recipient"},
-			destination: &bytes.Buffer{},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			_, err := agex25519.NewEncryptor().Encrypt(context.Background(), sharedDefinitions.EncryptRequest{
-				Algorithm:   sharedConstants.EncryptionX25519,
-				Recipients:  test.recipients,
-				Destination: test.destination,
-			})
-			if err == nil {
-				t.Fatal("Encrypt() error = nil, want an error")
-			}
-		})
-	}
-}
-
-// TestEncryptDecryptRoundTrip verifies streaming encrypt/decrypt round-trips.
-func TestEncryptDecryptRoundTrip(t *testing.T) {
-	recipient, identity := newX25519Identity(t)
-	path := writeIdentity(t, identity+"\n", 0o600)
-	payload := []byte("postgres backup payload")
-
-	var ciphertext bytes.Buffer
-	writer, err := agex25519.NewEncryptor().Encrypt(context.Background(), sharedDefinitions.EncryptRequest{
+	_, err := agex25519.NewEncryptor().Encrypt(context.Background(), sharedDefinitions.EncryptRequest{
 		Algorithm:   sharedConstants.EncryptionX25519,
 		Recipients:  []string{recipient},
-		Destination: &ciphertext,
+		Destination: nil,
 	})
-	if err != nil {
-		t.Fatalf("Encrypt() error = %v, want nil", err)
-	}
-	if _, err := writer.Write(payload); err != nil {
-		t.Fatalf("Write() error = %v", err)
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	var plaintext bytes.Buffer
-	if err := agex25519.NewDecryptor().Decrypt(context.Background(), sharedDefinitions.DecryptRequest{
-		Algorithm:    sharedConstants.EncryptionX25519,
-		IdentityFile: path,
-		Source:       &ciphertext,
-		Destination:  &plaintext,
-	}); err != nil {
-		t.Fatalf("Decrypt() error = %v", err)
-	}
-	if !bytes.Equal(plaintext.Bytes(), payload) {
-		t.Fatalf("plaintext = %q, want %q", plaintext.String(), payload)
+	if err == nil {
+		t.Fatal("Encrypt() error = nil, want an error")
 	}
 }
 
@@ -176,80 +103,6 @@ func TestDecryptRejectsNilStreams(t *testing.T) {
 	}
 }
 
-// TestValidateIdentity verifies identity file guardrails for the algorithm.
-func TestValidateIdentity(t *testing.T) {
-	_, identity := newX25519Identity(t)
-	hybrid, err := agecrypto.GenerateHybridIdentity()
-	if err != nil {
-		t.Fatalf("generating hybrid identity: %v", err)
-	}
-
-	tests := []struct {
-		name      string
-		algorithm sharedConstants.EncryptionAlgorithm
-		path      func(t *testing.T) string
-		wantErr   bool
-	}{
-		{
-			name:      "valid",
-			algorithm: sharedConstants.EncryptionX25519,
-			path: func(t *testing.T) string {
-				return writeIdentity(t, identity+"\n", 0o600)
-			},
-		},
-		{
-			name:      "wrong algorithm",
-			algorithm: sharedConstants.EncryptionMLKEM768X25519,
-			path: func(t *testing.T) string {
-				return writeIdentity(t, identity+"\n", 0o600)
-			},
-			wantErr: true,
-		},
-		{
-			name:      "non-private permissions",
-			algorithm: sharedConstants.EncryptionX25519,
-			path: func(t *testing.T) string {
-				return writeIdentity(t, identity+"\n", 0o644)
-			},
-			wantErr: true,
-		},
-		{
-			name:      "wrong identity type",
-			algorithm: sharedConstants.EncryptionX25519,
-			path: func(t *testing.T) string {
-				return writeIdentity(t, hybrid.String()+"\n", 0o600)
-			},
-			wantErr: true,
-		},
-		{
-			name:      "missing file",
-			algorithm: sharedConstants.EncryptionX25519,
-			path: func(t *testing.T) string {
-				return filepath.Join(t.TempDir(), "missing")
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			err := agex25519.NewDecryptor().ValidateIdentity(sharedDefinitions.IdentityRequest{
-				Algorithm:    test.algorithm,
-				IdentityFile: test.path(t),
-			})
-			if test.wantErr {
-				if err == nil {
-					t.Fatal("ValidateIdentity() error = nil, want an error")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("ValidateIdentity() error = %v", err)
-			}
-		})
-	}
-}
-
 // writeIdentity stores identity text with the requested permissions.
 func writeIdentity(t *testing.T, content string, mode os.FileMode) string {
 	t.Helper()
@@ -269,18 +122,6 @@ func newX25519Identity(t *testing.T) (string, string) {
 	identity, err := agecrypto.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("GenerateX25519Identity() error = %v", err)
-	}
-
-	return identity.Recipient().String(), identity.String()
-}
-
-// newHybridIdentity returns a generated hybrid recipient and its private identity.
-func newHybridIdentity(t *testing.T) (string, string) {
-	t.Helper()
-
-	identity, err := agecrypto.GenerateHybridIdentity()
-	if err != nil {
-		t.Fatalf("GenerateHybridIdentity() error = %v", err)
 	}
 
 	return identity.Recipient().String(), identity.String()

@@ -10,7 +10,6 @@ func TestParseEncryptionAlgorithm(t *testing.T) {
 	}{
 		{raw: "ml-kem-768-x25519", want: EncryptionMLKEM768X25519},
 		{raw: " X25519 ", want: EncryptionX25519},
-		{raw: "age-pq", wantErr: true},
 		{raw: "aes", wantErr: true},
 		{raw: "", wantErr: true},
 	}

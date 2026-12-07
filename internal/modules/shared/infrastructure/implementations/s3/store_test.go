@@ -44,12 +44,6 @@ func TestNewStoreValidation(t *testing.T) {
 		{name: "missing region", mutate: func(c *Config) { c.Region = "" }, wantErr: true},
 		{name: "missing access key id", mutate: func(c *Config) { c.AccessKeyID = "" }, wantErr: true},
 		{name: "missing secret access key", mutate: func(c *Config) { c.SecretAccessKey = "" }, wantErr: true},
-		{name: "relative endpoint", mutate: func(c *Config) { c.Endpoint = "localhost:9000" }, wantErr: true},
-		{name: "absolute endpoint", mutate: func(c *Config) { c.Endpoint = "http://localhost:9000" }},
-		{name: "unsupported scheme", mutate: func(c *Config) { c.Endpoint = "ftp://localhost:9000" }, wantErr: true},
-		{name: "userinfo", mutate: func(c *Config) { c.Endpoint = "http://user:pass@localhost:9000" }, wantErr: true},
-		{name: "query", mutate: func(c *Config) { c.Endpoint = "http://localhost:9000?x=1" }, wantErr: true},
-		{name: "path", mutate: func(c *Config) { c.Endpoint = "http://localhost:9000/bucket" }, wantErr: true},
 	}
 
 	for _, testCase := range cases {

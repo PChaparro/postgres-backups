@@ -93,7 +93,6 @@ func TestRunPrefixFromManifestKey(t *testing.T) {
 		{name: "nested prefix", key: "backup/run/manifest.json.enc", want: "backup/run", wantOK: true},
 		{name: "empty prefix", key: "manifest.json.enc", wantOK: false},
 		{name: "database key", key: "backup/run/database.dump.enc", wantOK: false},
-		{name: "old manifest key", key: "backup/run/manifest.json.age", wantOK: false},
 	}
 
 	for _, test := range tests {

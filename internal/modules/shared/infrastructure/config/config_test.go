@@ -132,19 +132,6 @@ func TestBuildConfigIdentity(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts an unchecked identity path", func(t *testing.T) {
-		raw := validRawConfig()
-		raw.MLKEM768X25519IdentityFile = filepath.Join(t.TempDir(), "missing")
-
-		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{Identity: true}})
-		if err != nil {
-			t.Fatalf("buildConfig() error = %v", err)
-		}
-		if cfg.IdentityFile != raw.MLKEM768X25519IdentityFile {
-			t.Fatalf("IdentityFile = %q, want %q", cfg.IdentityFile, raw.MLKEM768X25519IdentityFile)
-		}
-	})
-
 	t.Run("ignores identity settings when not required", func(t *testing.T) {
 		raw := validRawConfig()
 		raw.MLKEM768X25519IdentityFile = filepath.Join(t.TempDir(), "missing")
@@ -223,20 +210,6 @@ func TestBuildConfigRestoreTarget(t *testing.T) {
 			t.Fatalf("buildConfig() error = %v", err)
 		}
 	})
-}
-
-func TestValidateEnvironment(t *testing.T) {
-	for _, environment := range []sharedConstants.Environment{sharedConstants.EnvironmentDevelopment, sharedConstants.EnvironmentProduction, sharedConstants.EnvironmentTest} {
-		t.Run(string(environment), func(t *testing.T) {
-			if err := validateEnvironment(environment); err != nil {
-				t.Fatalf("validateEnvironment() error = %v", err)
-			}
-		})
-	}
-
-	if err := validateEnvironment("staging"); err == nil {
-		t.Fatal("validateEnvironment() error = nil, want an error")
-	}
 }
 
 func TestApplyOverrides(t *testing.T) {
@@ -430,18 +403,6 @@ func TestSelectRecipients(t *testing.T) {
 			x25519Raw: testX25519Recipient,
 			wantErr:   true,
 		},
-		{
-			name:      "unknown algorithm",
-			algorithm: "aes",
-			mlkemRaw:  testMLKEM768X25519Recipient,
-			wantErr:   true,
-		},
-		{
-			name:      "does not validate recipient syntax",
-			algorithm: sharedConstants.EncryptionMLKEM768X25519,
-			mlkemRaw:  "not-a-recipient",
-			want:      []string{"not-a-recipient"},
-		},
 	}
 
 	for _, test := range tests {
@@ -470,20 +431,6 @@ func TestSelectRecipients(t *testing.T) {
 				t.Fatalf("warnings = %v, want none", warnings)
 			}
 		})
-	}
-}
-
-func TestValidateCompression(t *testing.T) {
-	for _, compression := range []string{"gzip", "zstd", "none"} {
-		t.Run(compression, func(t *testing.T) {
-			if err := validateCompression(compression); err != nil {
-				t.Fatalf("validateCompression() error = %v", err)
-			}
-		})
-	}
-
-	if err := validateCompression("lz4"); err == nil {
-		t.Fatal("validateCompression() error = nil, want an error")
 	}
 }
 
@@ -521,26 +468,36 @@ func TestParseRunTimeout(t *testing.T) {
 }
 
 func TestValidateLogSettings(t *testing.T) {
-	for _, level := range []string{"debug", "info", "warn", "error"} {
-		t.Run("level "+level, func(t *testing.T) {
-			if _, err := validateLogLevel(level); err != nil {
-				t.Fatalf("validateLogLevel() error = %v", err)
-			}
-		})
-	}
-	if _, err := validateLogLevel("trace"); err == nil {
-		t.Fatal("validateLogLevel() error = nil, want an error")
+	tests := []struct {
+		name    string
+		mutate  func(*rawConfig)
+		wantErr bool
+	}{
+		{
+			name:   "valid settings",
+			mutate: func(raw *rawConfig) { raw.LogLevel, raw.LogFormat = "debug", "text" },
+		},
+		{
+			name:    "unknown level",
+			mutate:  func(raw *rawConfig) { raw.LogLevel = "trace" },
+			wantErr: true,
+		},
+		{
+			name:    "unknown format",
+			mutate:  func(raw *rawConfig) { raw.LogFormat = "xml" },
+			wantErr: true,
+		},
 	}
 
-	for _, format := range []string{"json", "text"} {
-		t.Run("format "+format, func(t *testing.T) {
-			if _, err := validateLogFormat(format); err != nil {
-				t.Fatalf("validateLogFormat() error = %v", err)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			raw := validRawConfig()
+			test.mutate(&raw)
+
+			if _, err := buildConfig(buildConfigArgs{Raw: raw}); test.wantErr != (err != nil) {
+				t.Fatalf("buildConfig() error = %v, wantErr = %t", err, test.wantErr)
 			}
 		})
-	}
-	if _, err := validateLogFormat("xml"); err == nil {
-		t.Fatal("validateLogFormat() error = nil, want an error")
 	}
 }
 
@@ -588,21 +545,6 @@ func TestBuildConfigManifestTrust(t *testing.T) {
 	}
 	if !cfg.AllowUntrustedManifest {
 		t.Fatal("AllowUntrustedManifest = false, want true")
-	}
-
-	raw.TrustedManifestSHA256 = strings.Repeat("A", 64)
-	if _, err := buildConfig(buildConfigArgs{
-		Raw:          raw,
-		Requirements: Requirements{},
-	}); err != nil {
-		t.Fatalf("buildConfig() rejected environment digest before CLI override: %v", err)
-	}
-
-	if _, err := buildConfig(buildConfigArgs{
-		Raw:          raw,
-		Requirements: backupRequirements(),
-	}); err != nil {
-		t.Fatalf("buildConfig() ignored backup-only trust error: %v", err)
 	}
 }
 

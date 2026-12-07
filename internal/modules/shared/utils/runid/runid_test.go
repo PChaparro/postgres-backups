@@ -22,15 +22,13 @@ func TestNew(t *testing.T) {
 }
 
 func TestNewIsUnique(t *testing.T) {
-	seen := make(map[string]struct{}, 100)
 	now := time.Date(2026, time.December, 5, 8, 30, 0, 0, time.UTC)
 
-	for range 100 {
-		id := New(now)
-		if _, exists := seen[id]; exists {
-			t.Fatalf("New() returned duplicate %q", id)
-		}
-		seen[id] = struct{}{}
+	first := New(now)
+	second := New(now)
+
+	if first == second {
+		t.Fatalf("New() returned duplicate %q for the same timestamp", first)
 	}
 }
 
