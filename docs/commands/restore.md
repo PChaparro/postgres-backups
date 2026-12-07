@@ -44,11 +44,13 @@ Command-specific settings:
 1. Validate `--yes`, the run ID, `--jobs`, and the identity file.
 2. Read and validate the manifest against the trusted digest.
 3. Stage and validate **all** objects before applying anything: globals first when present, then the database dump. Each is decrypted to a `0600` temporary file with size and SHA-256 checks.
-4. Apply globals, if present, with `psql --no-psqlrc --no-password --set=ON_ERROR_STOP=1`.
+4. Apply globals, if present, with `psql --no-psqlrc --no-password --set=ON_ERROR_STOP=0`. The SQL is applied unchanged. Duplicate `CREATE ROLE ... already exists` errors are tolerated so a prepared target can supply the grantor and its `ADMIN OPTION`; any other `ERROR` or `FATAL` fails the restore.
 5. Apply the database dump with `pg_restore --exit-on-error --no-password`. Serial mode feeds the validated file on stdin; `--jobs N` uses the file path with `--jobs=N`.
 6. Remove the temporary files.
 
 The target database must already exist and should be empty. The command does not use `--clean` or `--create`, and it has no flags to enable them. The target role must be able to create the objects in the dump; restoring globals also requires the ability to create roles and grant privileges, which affects the whole cluster. A tampered, truncated, or mismatched run fails during staging and does not modify the target.
+
+When globals contain `GRANT ... GRANTED BY <role>`, the target cluster must already contain `<role>` with `ADMIN OPTION` on the granted roles. Prepare the target before the restore; the command does not rewrite or remove `GRANTED BY` clauses. Because `pg_dumpall` includes `CREATE ROLE` statements, a prepared target also produces duplicate-role errors; those are the only psql errors tolerated.
 
 ## Exit codes
 
@@ -64,6 +66,8 @@ The target database must already exist and should be empty. The command does not
 - Do not run restore drills against a shared or production-like cluster; use an isolated, disposable target and destroy it afterwards.
 - Globals contain roles, privileges, and password hashes. Protect the restored cluster and any temporary plaintext.
 - Use a dedicated target cluster when restoring globals; role and grant changes affect the whole cluster.
+- Globals SQL is applied unchanged. If `GRANTED BY` fails, prepare the target grantor and its `ADMIN OPTION`; do not edit the backup to bypass the permission model.
+- A prepared target keeps its existing role attributes and passwords because duplicate `CREATE ROLE` statements are ignored. Prepare those roles to match the source before restoring globals.
 - `--allow-untrusted-manifest` skips provenance; do not use it for real recovery without an independent reason to trust the run.
 
 ## Example

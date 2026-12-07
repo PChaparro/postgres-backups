@@ -97,7 +97,7 @@ govulncheck ./...
 
 ## Documentation
 
-Command pages are in `docs/commands/`; operational guidance is in `docs/operations.md`; contribution workflow is in [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+Command pages are in `docs/commands/`; operational guidance is in `docs/operations.md`; contribution workflow is in [`CONTRIBUTING.md`](../CONTRIBUTING.md). Extension guides are in [`docs/guides/`](guides/README.md), and storage provider status is in [`docs/providers/README.md`](providers/README.md).
 
 ## Security
 

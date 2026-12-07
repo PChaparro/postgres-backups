@@ -53,6 +53,17 @@ Each feature is split into three layers:
 
 Put contracts shared by more than one feature in `internal/modules/shared/domain/definitions`, and shared helpers in `internal/modules/shared`. Wire concrete implementations only in `cmd/cli/main.go`, the single composition root. The project does not use a dynamic plugin system; keep wiring explicit.
 
+## Extension guides
+
+Use the [extension guides](docs/guides/README.md) when adding an adapter:
+
+| Change | Guide |
+| --- | --- |
+| Encryption algorithm | [`docs/guides/adding-encryption-provider.md`](docs/guides/adding-encryption-provider.md) |
+| Object storage provider | [`docs/guides/adding-storage-provider.md`](docs/guides/adding-storage-provider.md) |
+
+Storage provider validation status is tracked in [`docs/providers/README.md`](docs/providers/README.md).
+
 Dependencies point inward:
 
 ```text
@@ -92,11 +103,13 @@ internal/
       infrastructure/
         cli/                   # Cobra root and shared CLI helpers
         config/                # centralized configuration loader
-        implementations/       # age, postgres, s3 adapters
+        implementations/       # encryption and storage adapters
       utils/                   # logging, redaction, run IDs, secure files
 docs/
   assets/                      # logo and static assets
   commands/                    # one page per CLI command
+  guides/                      # extension guides
+  providers/                   # storage provider matrix
 tests/
   e2e/                         # real E2E suite
 ```
