@@ -5,9 +5,9 @@
 ARG GO_IMAGE=docker.io/library/golang:1.27-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
 
 ## PG_IMAGE must match PG_MAJOR. The Makefile selects both together.
-ARG PG_IMAGE=docker.io/library/postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+ARG PG_IMAGE=docker.io/library/postgres:18-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 
-ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea
 
 # Build stage 🏗️
 FROM ${GO_IMAGE} AS builder
@@ -43,9 +43,10 @@ FROM ${PG_IMAGE} AS postgres-clients
 ## Select the PostgreSQL major version.
 ARG PG_MAJOR=18
 
-## Collect the client binaries and every shared library they need.
-### The distroless runtime provides glibc, so glibc and the dynamic loader are
-### deliberately excluded from the copied dependency set.
+## Collect the client binaries and the shared libraries the runtime does not provide.
+### The distroless Debian 13 runtime provides glibc, the dynamic loader, OpenSSL,
+### zlib, and zstd. Preserve its versions so package metadata and loaded libraries
+### stay consistent; copy only the remaining dependencies from the PostgreSQL stage.
 RUN set -eux; \
     mkdir -p /out/bin /out/root; \
     for binary in pg_dump pg_dumpall pg_restore psql; do \
@@ -56,7 +57,7 @@ RUN set -eux; \
             | awk '/=> \// {print $3} /^\// {print $1}' \
             | while read -r library; do \
                 case "${library}" in \
-                    */libc.so.6|*/libm.so.6|*/libpthread.so.0|*/libdl.so.2|*/librt.so.1|*/ld-linux*) \
+                    */libc.so.6|*/libm.so.6|*/libpthread.so.0|*/libdl.so.2|*/librt.so.1|*/ld-linux*|*/libssl.so.3|*/libcrypto.so.3|*/libz.so.1|*/libzstd.so.1) \
                         continue \
                         ;; \
                 esac; \

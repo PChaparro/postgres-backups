@@ -4,9 +4,9 @@ IMAGE ?= postgres-backups:$(VERSION)
 PG_MAJOR ?= 18
 E2E_PG_MAJOR ?= 18
 E2E_PG_BIN ?= /usr/lib/postgresql/$(E2E_PG_MAJOR)/bin
-PG_IMAGE_16 := docker.io/library/postgres:16-bookworm@sha256:cd0e9518bda5f2ea667ff84d22795d089720c883f288e215d97ce57437e8ef37
-PG_IMAGE_17 := docker.io/library/postgres:17-bookworm@sha256:1eff563f6c868b9b433566e9f3cf6e5c79fbd3b95bf70ec7277d376cdbfc50d7
-PG_IMAGE_18 := docker.io/library/postgres:18-bookworm@sha256:e742a2668255221388004f3a42b6150a2103f5054ab3a4a93ae9e4f01e551c35
+PG_IMAGE_16 := docker.io/library/postgres:16-trixie@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+PG_IMAGE_17 := docker.io/library/postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+PG_IMAGE_18 := docker.io/library/postgres:18-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 PG_IMAGE = $(PG_IMAGE_$(PG_MAJOR))
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
