@@ -10,10 +10,14 @@ ARG PG_IMAGE=docker.io/library/postgres:18-trixie@sha256:64c8b0d31e4ab6ea665e842
 ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian13:nonroot@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea
 
 # Build stage 🏗️
-FROM ${GO_IMAGE} AS builder
+## Build on the runner platform and cross-compile for the target architecture.
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS builder
 
 ## Version injected into the binary by the release workflow.
 ARG VERSION=dev
+
+## Target architecture supplied by BuildKit for multi-architecture builds.
+ARG TARGETARCH
 
 ## Set the working directory.
 WORKDIR /src
@@ -31,7 +35,7 @@ RUN go mod download
 COPY . .
 
 ## Build the static CLI binary.
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build \
     -trimpath \
     -ldflags "-s -w -X main.version=${VERSION}" \
     -o /out/postgres-backups \
