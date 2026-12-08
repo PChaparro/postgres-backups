@@ -12,7 +12,7 @@ PG_IMAGE = $(PG_IMAGE_$(PG_MAJOR))
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test test-e2e test-e2e-postgres-16 test-e2e-postgres-17 test-e2e-postgres-18 coverage vet fmt fmt-check lint image clean
+.PHONY: build test-unit test-all test-e2e test-e2e-postgres-16 test-e2e-postgres-17 test-e2e-postgres-18 coverage-unit coverage-all clean-coverage vet fmt fmt-check lint image clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/cli
@@ -25,8 +25,12 @@ image:
 		--build-arg VERSION=$(VERSION) \
 		-t $(IMAGE) .
 
-test:
+test-unit:
 	go test -count=1 ./...
+
+test-all: clean-coverage
+	$(MAKE) test-unit
+	$(MAKE) test-e2e
 
 test-e2e:
 	PATH=$(E2E_PG_BIN):$$PATH E2E_PG_MAJOR=$(E2E_PG_MAJOR) \
@@ -44,10 +48,15 @@ test-e2e-postgres-18: E2E_PG_MAJOR = 18
 test-e2e-postgres-18: E2E_PG_BIN = /usr/lib/postgresql/18/bin
 test-e2e-postgres-18: test-e2e
 
-coverage:
+coverage-unit:
 	go test -count=1 -covermode=set -coverpkg=./... -coverprofile=coverage-unit.out ./...
-	PATH=$(E2E_PG_BIN):$$PATH E2E_PG_MAJOR=$(E2E_PG_MAJOR) \
-		go test -tags=e2e -count=1 ./tests/e2e/...
+
+coverage-all: clean-coverage
+	$(MAKE) coverage-unit
+	$(MAKE) test-e2e
+
+clean-coverage:
+	rm -f coverage.out coverage-unit.out coverage-e2e.out
 
 vet:
 	go vet ./...
