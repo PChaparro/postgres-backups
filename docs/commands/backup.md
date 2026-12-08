@@ -77,15 +77,20 @@ On a failure before the manifest is committed, the command deletes the keys it m
 
 ## Example
 
+This example defines every setting needed for a default post-quantum backup. Replace the placeholders and run it as-is.
+
 ```bash
+export ENVIRONMENT='production'
 export DATABASE_URL='postgres://<backup-user>:<password>@<host>:5432/<database>?sslmode=require'
 export STORAGE_TARGETS='{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"<bucket>","region":"<region>","endpoint":"","prefix":"<prefix>","force_path_style":false,"access_key_id":"<access-key-id>","secret_access_key":"<secret-access-key>"}]}'
-export ENCRYPTION='ml-kem-768-x25519'
 export ML_KEM_768_X25519_RECIPIENTS='<ml-kem-768-x25519-public-recipient>'
-export INCLUDE_GLOBALS='false'
 
 ./bin/postgres-backups backup
 ```
+
+`ENCRYPTION` defaults to `ml-kem-768-x25519`. Compression, globals, retention, timeout, and logging also use their defaults; see the [shared configuration](README.md#shared-configuration) and the [flags](#environment-and-flags) to override them.
+
+For the classical algorithm, set `ENCRYPTION='x25519'` and replace the recipient variable with `X25519_RECIPIENTS='<x25519-public-recipient>'`.
 
 On success, record the logged `run_id` and `manifest_sha256`. The object layout is:
 

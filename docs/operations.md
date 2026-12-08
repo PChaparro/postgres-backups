@@ -65,12 +65,14 @@ The CLI does not generate identities. Use age v1.4 or newer:
 
 ```bash
 umask 077
-age-keygen -pq > ml-kem-768-x25519-identity.txt
-age-keygen > x25519-identity.txt
+age-keygen -o ml-kem-768-x25519-identity.txt
+age-keygen -pq=false -o x25519-identity.txt
 chmod 600 ml-kem-768-x25519-identity.txt x25519-identity.txt
+age-keygen -y ml-kem-768-x25519-identity.txt
+age-keygen -y x25519-identity.txt
 ```
 
-`age-keygen -pq` creates a `ml-kem-768-x25519` (post-quantum hybrid) identity; `age-keygen` creates an `x25519` (classical) identity. The tool prints the matching public recipient; configure only public recipients on the backup host.
+`age-keygen` creates a `ml-kem-768-x25519` (post-quantum hybrid) identity by default in age v1.4; `age-keygen -pq=false` creates an `x25519` (classical) identity. `age-keygen -y` prints the matching public recipient; configure only public recipients on the backup host.
 
 Keep private identities off the backup host and out of the backup bucket. Store at least one recovery identity in a separate offline location. Test that the recovery identity can decrypt and restore a backup.
 

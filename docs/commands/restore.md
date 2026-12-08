@@ -72,11 +72,13 @@ When globals contain `GRANT ... GRANTED BY <role>`, the target cluster must alre
 
 ## Example
 
+This example defines every setting needed to restore with the default algorithm. Replace the placeholders and run it as-is.
+
 ```bash
+export ENVIRONMENT='production'
 export STORAGE_TARGETS='{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"<bucket>","region":"<region>","endpoint":"","prefix":"<prefix>","force_path_style":false,"access_key_id":"<access-key-id>","secret_access_key":"<secret-access-key>"}]}'
 export RESTORE_DATABASE_URL='postgres://<restore-user>:<password>@<host>:5432/<target-database>?sslmode=require'
-export ENCRYPTION='ml-kem-768-x25519'
-export ML_KEM_768_X25519_IDENTITY_FILE='/run/secrets/ml-kem-768-x25519-identity.txt'
+export ML_KEM_768_X25519_IDENTITY_FILE='/secure/postgres-backups/ml-kem-768-x25519-identity.txt'
 export TRUSTED_MANIFEST_SHA256='<64-lowercase-hex>'
 
 ./bin/postgres-backups restore \
@@ -85,7 +87,9 @@ export TRUSTED_MANIFEST_SHA256='<64-lowercase-hex>'
   --yes
 ```
 
-A restore drill with the same command should run in an isolated environment: verify first, restore, check schema, row counts, roles, and application reads, then destroy the target.
+`ENCRYPTION` defaults to `ml-kem-768-x25519`; timeout and logging also use their defaults. See the [shared configuration](README.md#shared-configuration) and the [flags](#environment-and-flags) to override them.
+
+Set `DATABASE_URL` as well if you want the CLI to reject a target that points to the source database. The restore target must already exist and should be empty. A restore drill with the same command should run in an isolated environment: verify first, restore, check schema, row counts, roles, and application reads, then destroy the target.
 
 ## Related documentation
 
