@@ -67,16 +67,24 @@ The command copies ciphertext only; it does not read or write plaintext. `reconc
 
 ## Examples
 
+This first example defines every setting needed to repair the ten newest runs from the last week. Replace the placeholders and run it as-is.
+
+```bash
+export ENVIRONMENT='production'
+export STORAGE_TARGETS='{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"<bucket>","region":"<region>","endpoint":"","prefix":"<prefix>","force_path_style":false,"access_key_id":"<access-key-id>","secret_access_key":"<secret-access-key>"}]}'
+
+./bin/postgres-backups reconcile \
+  --since 7d \
+  --limit 10 \
+  --concurrency 4
+```
+
+Retention, timeout, and logging use their defaults. See the [shared configuration](README.md#shared-configuration) and the [flags](#environment-and-flags) to override them.
+
 Inspect the last day of runs without writing:
 
 ```bash
 ./bin/postgres-backups reconcile --since 24h --dry-run --json
-```
-
-Repair the ten newest runs from the last week:
-
-```bash
-./bin/postgres-backups reconcile --since 7d --limit 10
 ```
 
 Repair only one replica, with higher concurrency:
