@@ -5,6 +5,7 @@
 </div>
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![codecov](https://codecov.io/gh/PChaparro/postgres-backups/graph/badge.svg?token=H8HXZSNU6J)](https://codecov.io/gh/PChaparro/postgres-backups)
 
 Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulting file to object storage. `postgres-backups` was built to close that gap: encryption is a required step before any backup leaves the database host. Encryption at rest does not protect a backup when someone with storage credentials can download it; with client-side encryption, the stored objects remain unreadable without a separate private identity.
 
@@ -83,6 +84,12 @@ Run a backup:
 ```
 
 On success, the command logs a `run_id` and the plaintext `manifest_sha256`. Store that digest outside the bucket; recovery requires it by default. See [`docs/commands/backup.md`](docs/commands/backup.md) for details.
+
+## Coverage
+
+Coverage combines the unit suite and the real end-to-end suite.
+
+![Coverage sunburst](https://codecov.io/gh/PChaparro/postgres-backups/graphs/sunburst.svg?token=H8HXZSNU6J)
 
 ## Warnings
 
