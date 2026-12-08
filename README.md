@@ -6,6 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![codecov](https://codecov.io/gh/PChaparro/postgres-backups/graph/badge.svg?token=H8HXZSNU6J)](https://codecov.io/gh/PChaparro/postgres-backups)
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/encrypted-postgresql-backups)
 
 Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulting file to object storage. `postgres-backups` was built to close that gap: encryption is a required step before any backup leaves the database host. Encryption at rest does not protect a backup when someone with storage credentials can download it; with client-side encryption, the stored objects remain unreadable without a separate private identity.
 
@@ -40,13 +41,36 @@ Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulti
 
 ## Quick start
 
-Build the binary:
+### 1. Build the CLI
 
 ```bash
 make build
 ```
 
-Set the required configuration. `STORAGE_TARGETS` is a compact JSON string, so we recommend writing the object to a temporary example file such as `/tmp/postgres-backups-storage-targets.json`:
+### 2. Generate an identity and recipient
+
+The backup host only needs the **public recipient**. Keep the private identity offline, for example on an encrypted disk or in a secret manager.
+
+```bash
+mkdir -p "$HOME/.config/postgres-backups"
+umask 077
+
+# Default post-quantum hybrid identity (ml-kem-768-x25519).
+age-keygen -o "$HOME/.config/postgres-backups/ml-kem-768-x25519-identity.txt"
+chmod 600 "$HOME/.config/postgres-backups/ml-kem-768-x25519-identity.txt"
+age-keygen -y "$HOME/.config/postgres-backups/ml-kem-768-x25519-identity.txt"
+
+# Optional classical x25519 identity.
+age-keygen -pq=false -o "$HOME/.config/postgres-backups/x25519-identity.txt"
+chmod 600 "$HOME/.config/postgres-backups/x25519-identity.txt"
+age-keygen -y "$HOME/.config/postgres-backups/x25519-identity.txt"
+```
+
+`age-keygen -y` prints the public recipient for the identity. Copy that value into the recipient variable for the algorithm you use. The private identity file is only needed later by `verify`, `decrypt`, and `restore`.
+
+### 3. Define the storage target
+
+`STORAGE_TARGETS` is a compact JSON string. Write the object to a temporary file such as `/tmp/postgres-backups-storage-targets.json`:
 
 ```json
 {
@@ -68,22 +92,108 @@ Set the required configuration. `STORAGE_TARGETS` is a compact JSON string, so w
 }
 ```
 
-Then use `jq` to produce the compact value when exporting the environment variables:
+Leave `endpoint` empty for AWS S3. For an S3-compatible provider, set the full origin, for example `https://s3.example.com`. Set `force_path_style` to `true` only when the provider or an older bucket requires it. Use exactly one `primary` target; additional targets use `"role": "replica"`.
+
+### 4. Export the configuration
 
 ```bash
-export DATABASE_URL='postgres://<user>:<password>@<host>:5432/<database>?sslmode=require'
+export ENVIRONMENT='production'
+export DATABASE_URL='postgres://<backup-user>:<password>@<host>:5432/<database>?sslmode=require'
 export STORAGE_TARGETS="$(jq -c . /tmp/postgres-backups-storage-targets.json)"
-export ENCRYPTION='ml-kem-768-x25519'
 export ML_KEM_768_X25519_RECIPIENTS='<ml-kem-768-x25519-public-recipient>'
 ```
 
-Run a backup:
+These are the settings you normally change for a first production backup. `ENVIRONMENT=production` makes the CLI read only the process environment instead of a local `.env`. The remaining settings keep their defaults: `ENCRYPTION=ml-kem-768-x25519`, gzip compression, no globals, retention enabled for 30 days with the 7 newest runs kept, a 6-hour timeout, and JSON info logs. See the [shared configuration](docs/commands/README.md#shared-configuration) for every environment variable and the relevant command page, such as [`backup`](docs/commands/backup.md#environment-and-flags), for its flags.
+
+For the classical algorithm, set `ENCRYPTION='x25519'` and replace the recipient variable with `X25519_RECIPIENTS='<x25519-public-recipient>'`.
+
+### 5. Run the first backup
 
 ```bash
 ./bin/postgres-backups backup
 ```
 
-On success, the command logs a `run_id` and the plaintext `manifest_sha256`. Store that digest outside the bucket; recovery requires it by default. See [`docs/commands/backup.md`](docs/commands/backup.md) for details.
+On success, the command logs a `run_id` and the plaintext `manifest_sha256`. Store that digest outside the bucket; recovery requires it by default.
+
+### 6. Verify the backup
+
+Run this from a trusted machine that has the private identity, not from the backup host:
+
+```bash
+export ENVIRONMENT='production'
+export STORAGE_TARGETS="$(jq -c . /tmp/postgres-backups-storage-targets.json)"
+export ML_KEM_768_X25519_IDENTITY_FILE="$HOME/.config/postgres-backups/ml-kem-768-x25519-identity.txt"
+export TRUSTED_MANIFEST_SHA256='<manifest-sha256-from-backup>'
+
+./bin/postgres-backups verify --run-id '<run-id-from-backup>'
+```
+
+`verify` uses the same defaults as `backup`. The [shared configuration](docs/commands/README.md#shared-configuration) lists the optional overrides.
+
+## Docker
+
+The image contains the CLI and the PostgreSQL client tools. Build it with the client major that matches or exceeds your source server; the `Makefile` selects the matching pinned PostgreSQL base image.
+
+### Build the image
+
+```bash
+make image PG_MAJOR=18 IMAGE=postgres-backups:pg18
+```
+
+Use `PG_MAJOR=16`, `17`, or `18`. The client major must be greater than or equal to the source server major. A dump can only be restored into the same or a newer PostgreSQL major; a PostgreSQL 18 dump cannot be restored into PostgreSQL 16.
+
+### Run a backup
+
+Backups do not need the private identity. Export the same configuration as in the quick start and run:
+
+```bash
+docker run --rm --network host \
+  -e ENVIRONMENT='production' \
+  -e DATABASE_URL='postgres://<backup-user>:<password>@<host>:5432/<database>?sslmode=require' \
+  -e STORAGE_TARGETS="$(jq -c . /tmp/postgres-backups-storage-targets.json)" \
+  -e ML_KEM_768_X25519_RECIPIENTS='<ml-kem-768-x25519-public-recipient>' \
+  postgres-backups:pg18 backup
+```
+
+Use `--network host` on Linux when the database runs on the host. With Docker Desktop, use `host.docker.internal` in `DATABASE_URL` instead.
+
+### Run verify or restore with an identity
+
+The image runs as the distroless `nonroot` user by default. An identity file with mode `0600` owned by your host user is not readable by that user. Mount the **directory** that contains the identity as read-only, and run the container with a user that can read it.
+
+For rootful Docker:
+
+```bash
+mkdir -p "$HOME/.config/postgres-backups"
+install -m 600 /path/to/ml-kem-768-x25519-identity.txt "$HOME/.config/postgres-backups/ml-kem-768-x25519-identity.txt"
+
+docker run --rm --network host \
+  --user "$(id -u):$(id -g)" \
+  -e ENVIRONMENT='production' \
+  -e STORAGE_TARGETS="$(jq -c . /tmp/postgres-backups-storage-targets.json)" \
+  -e ML_KEM_768_X25519_IDENTITY_FILE='/identity/ml-kem-768-x25519-identity.txt' \
+  -e TRUSTED_MANIFEST_SHA256='<manifest-sha256-from-backup>' \
+  -v "$HOME/.config/postgres-backups:/identity:ro" \
+  postgres-backups:pg18 verify --run-id '<run-id-from-backup>'
+```
+
+For rootless Podman, use the host user namespace instead of `--user`. Add `--security-opt label=disable` when SELinux blocks the bind mount:
+
+```bash
+podman run --rm --network host \
+  --userns=keep-id \
+  --security-opt label=disable \
+  -e ENVIRONMENT='production' \
+  -e STORAGE_TARGETS="$(jq -c . /tmp/postgres-backups-storage-targets.json)" \
+  -e ML_KEM_768_X25519_IDENTITY_FILE='/identity/ml-kem-768-x25519-identity.txt' \
+  -e TRUSTED_MANIFEST_SHA256='<manifest-sha256-from-backup>' \
+  -v "$HOME/.config/postgres-backups:/identity:ro" \
+  postgres-backups:pg18 verify --run-id '<run-id-from-backup>'
+```
+
+Do not change the identity file to mode `0644`; the CLI requires a regular file with mode `0600`. Mount the directory rather than a single file so the container can traverse the mount.
+
+For restore, add `RESTORE_DATABASE_URL` and replace `verify --run-id ...` with `restore --run-id ... --yes`. The restore target must be empty, must already exist, and must use the same or a newer PostgreSQL major than the dump.
 
 ## Coverage
 
