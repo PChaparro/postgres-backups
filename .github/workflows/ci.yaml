@@ -48,8 +48,16 @@ jobs:
       - name: Lint
         uses: golangci/golangci-lint-action@v9
 
-      - name: Test
-        run: make test
+      - name: Unit tests with coverage
+        run: make coverage-unit
+
+      - name: Upload unit coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-unit
+          path: coverage-unit.out
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Build
         run: make build
@@ -145,7 +153,7 @@ jobs:
 
   e2e:
     name: E2E (PostgreSQL ${{ matrix.pg }})
-    needs: e2e-matrix
+    needs: [quality, e2e-matrix]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -154,6 +162,12 @@ jobs:
         pg: ${{ fromJSON(needs.e2e-matrix.outputs.versions) }}
     steps:
       - uses: actions/checkout@v6
+
+      - name: Download unit coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-unit
+          path: .
 
       - uses: actions/setup-go@v6
         with:
@@ -198,3 +212,11 @@ jobs:
         run: |
           export PATH=/usr/lib/postgresql/${{ matrix.pg }}/bin:$PATH
           make test-e2e
+
+      - name: Upload coverage to Codecov
+        if: matrix.pg == '18' && github.event_name == 'push'
+        uses: codecov/codecov-action@v5
+        with:
+          files: coverage.out
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: true
