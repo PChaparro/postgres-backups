@@ -62,19 +62,24 @@ No database connection is opened. `verify` proves that the committed objects are
 
 ## Examples
 
-Default, with the digest from the environment:
+This first example defines every setting needed for verification with the default algorithm. Replace the placeholders and run it as-is.
 
 ```bash
-export ENCRYPTION='ml-kem-768-x25519'
-export ML_KEM_768_X25519_IDENTITY_FILE='/run/secrets/ml-kem-768-x25519-identity.txt'
+export ENVIRONMENT='production'
+export STORAGE_TARGETS='{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"<bucket>","region":"<region>","endpoint":"","prefix":"<prefix>","force_path_style":false,"access_key_id":"<access-key-id>","secret_access_key":"<secret-access-key>"}]}'
+export ML_KEM_768_X25519_IDENTITY_FILE='/secure/postgres-backups/ml-kem-768-x25519-identity.txt'
 export TRUSTED_MANIFEST_SHA256='<64-lowercase-hex>'
 
 ./bin/postgres-backups verify --run-id 20261205T030000Z-a1b2c3d4
 ```
 
+`ENCRYPTION` defaults to `ml-kem-768-x25519`; timeout and logging also use their defaults. See the [shared configuration](README.md#shared-configuration) and the [flags](#environment-and-flags) to override them.
+
 Passing the digest explicitly and forcing the classical algorithm:
 
 ```bash
+export X25519_IDENTITY_FILE='/secure/postgres-backups/x25519-identity.txt'
+
 ./bin/postgres-backups verify \
   --run-id 20261205T030000Z-a1b2c3d4 \
   --encryption x25519 \

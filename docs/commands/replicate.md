@@ -67,6 +67,19 @@ The operation is idempotent: an already complete replica produces no writes. A f
 
 ## Examples
 
+This first example defines every setting needed to repair all replica targets. Replace the placeholders and run it as-is.
+
+```bash
+export ENVIRONMENT='production'
+export STORAGE_TARGETS='{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"<bucket>","region":"<region>","endpoint":"","prefix":"<prefix>","force_path_style":false,"access_key_id":"<access-key-id>","secret_access_key":"<secret-access-key>"}]}'
+
+./bin/postgres-backups replicate \
+  --run-id 20261205T030000Z-a1b2c3d4 \
+  --concurrency 4
+```
+
+Retention, timeout, and logging use their defaults. See the [shared configuration](README.md#shared-configuration) and the [flags](#environment-and-flags) to override them.
+
 Inspect what would be copied:
 
 ```bash
@@ -74,12 +87,6 @@ Inspect what would be copied:
   --run-id 20261205T030000Z-a1b2c3d4 \
   --dry-run \
   --json
-```
-
-Repair every replica:
-
-```bash
-./bin/postgres-backups replicate --run-id 20261205T030000Z-a1b2c3d4
 ```
 
 Repair one replica with more concurrency:

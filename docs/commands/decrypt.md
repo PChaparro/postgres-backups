@@ -72,11 +72,12 @@ With `--output`, the file is written atomically after validation. Without `--for
 
 ## Examples
 
-Decrypt the database dump to a new file:
+This first example defines every setting needed to decrypt the database dump with the default algorithm. Replace the placeholders and run it as-is.
 
 ```bash
-export ENCRYPTION='ml-kem-768-x25519'
-export ML_KEM_768_X25519_IDENTITY_FILE='/run/secrets/ml-kem-768-x25519-identity.txt'
+export ENVIRONMENT='production'
+export STORAGE_TARGETS='{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"<bucket>","region":"<region>","endpoint":"","prefix":"<prefix>","force_path_style":false,"access_key_id":"<access-key-id>","secret_access_key":"<secret-access-key>"}]}'
+export ML_KEM_768_X25519_IDENTITY_FILE='/secure/postgres-backups/ml-kem-768-x25519-identity.txt'
 export TRUSTED_MANIFEST_SHA256='<64-lowercase-hex>'
 
 ./bin/postgres-backups decrypt \
@@ -84,6 +85,8 @@ export TRUSTED_MANIFEST_SHA256='<64-lowercase-hex>'
   --object database \
   --output /secure/restore/database.dump
 ```
+
+`ENCRYPTION` defaults to `ml-kem-768-x25519`; timeout and logging also use their defaults. See the [shared configuration](README.md#shared-configuration) and the [flags](#environment-and-flags) to override them.
 
 Overwrite an existing file intentionally:
 
