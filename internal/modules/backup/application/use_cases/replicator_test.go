@@ -334,6 +334,48 @@ func TestReplicateRunRequiresSourceDatabase(t *testing.T) {
 	}
 }
 
+func TestReplicateRunRejectsNonCanonicalRunKey(t *testing.T) {
+	source := newFakeStore()
+	target := newFakeStore()
+	sourceKeys := seedRun(seedRunArgs{Store: source, RunID: testRunID, WithManifest: true})
+	injectedKey := sourceKeys.Base + "/injected.enc"
+	source.objects[injectedKey] = []byte("injected-object")
+
+	_, err := ReplicateRun(t.Context(), ReplicateRunArgs{
+		RunID:  testRunID,
+		Source: source,
+		Targets: []ReplicaTarget{{
+			Name:  "replica",
+			Store: target,
+		}},
+	})
+	if !errors.Is(err, backupErrors.ErrInvalidBackup) {
+		t.Fatalf("ReplicateRun() error = %v, want ErrInvalidBackup", err)
+	}
+	if !strings.Contains(err.Error(), injectedKey) || !strings.Contains(err.Error(), testRunID) {
+		t.Fatalf("error %q must name the key and the run", err)
+	}
+	if len(target.putOrder) != 0 {
+		t.Fatalf("unexpected key wrote %d objects, want 0", len(target.putOrder))
+	}
+}
+
+func TestValidateRunKeysRejectsDuplicateCanonicalKey(t *testing.T) {
+	keys := domainManifest.NewObjectKeys(domainManifest.NewObjectKeysArgs{RunID: testRunID})
+
+	err := validateRunKeys(validateRunKeysArgs{
+		RunID: testRunID,
+		Keys:  keys,
+		Objects: []sharedDefinitions.ListedObject{
+			{Key: keys.Database, Size: 1},
+			{Key: keys.Database, Size: 1},
+		},
+	})
+	if !errors.Is(err, backupErrors.ErrInvalidBackup) {
+		t.Fatalf("validateRunKeys() error = %v, want ErrInvalidBackup", err)
+	}
+}
+
 func TestDiscoverRunsFiltersWindowAndLimit(t *testing.T) {
 	store := newFakeStore()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)

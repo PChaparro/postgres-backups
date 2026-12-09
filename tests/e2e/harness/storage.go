@@ -48,8 +48,9 @@ type Bucket struct {
 
 func startStorage(ctx context.Context) (*Storage, error) {
 	request := testcontainers.ContainerRequest{
-		Image:        siloImage,
-		ExposedPorts: []string{"9000/tcp"},
+		Image:              siloImage,
+		ExposedPorts:       []string{"9000/tcp"},
+		HostConfigModifier: loopbackHostConfig("9000/tcp"),
 		Env: map[string]string{
 			"MINIO_ROOT_USER":     minioUser,
 			"MINIO_ROOT_PASSWORD": minioPassword,

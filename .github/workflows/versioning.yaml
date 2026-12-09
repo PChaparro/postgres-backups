@@ -5,7 +5,7 @@ on:
     branches: [development]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: versioning-${{ github.ref }}
@@ -18,10 +18,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-          token: ${{ secrets.PAT }}
+          persist-credentials: false
 
       - name: Configure Git
         run: |
@@ -29,7 +29,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Install cocogitto
-        uses: baptiste0928/cargo-install@v3
+        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3
         with:
           crate: cocogitto
           version: 7.0.0
@@ -38,4 +38,14 @@ jobs:
         run: cog bump --auto --skip-ci
 
       - name: Push commit and tags
-        run: git push --follow-tags
+        env:
+          PAT: ${{ secrets.PAT }}
+        run: |
+          set -euo pipefail
+          : "${PAT:?PAT secret is not configured}"
+          restore_remote() {
+            git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          }
+          trap restore_remote EXIT
+          git remote set-url origin "https://x-access-token:${PAT}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --atomic origin "HEAD:${GITHUB_REF_NAME}" --tags

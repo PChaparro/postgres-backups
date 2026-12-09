@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -172,10 +175,24 @@ type startPostgresArgs struct {
 	Database string
 }
 
+// loopbackHostConfig publishes one container port only on the loopback
+// interface and lets the runtime choose the host port.
+func loopbackHostConfig(port string) func(*container.HostConfig) {
+	return func(hostConfig *container.HostConfig) {
+		hostConfig.PortBindings = network.PortMap{
+			network.MustParsePort(port): []network.PortBinding{{
+				HostIP:   netip.MustParseAddr("127.0.0.1"),
+				HostPort: "0",
+			}},
+		}
+	}
+}
+
 func startPostgres(ctx context.Context, args startPostgresArgs) (*Postgres, error) {
 	request := testcontainers.ContainerRequest{
-		Image:        args.Image,
-		ExposedPorts: []string{"5432/tcp"},
+		Image:              args.Image,
+		ExposedPorts:       []string{"5432/tcp"},
+		HostConfigModifier: loopbackHostConfig("5432/tcp"),
 		Env: map[string]string{
 			"POSTGRES_USER":     args.User,
 			"POSTGRES_PASSWORD": args.Password,

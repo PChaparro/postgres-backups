@@ -20,6 +20,7 @@ The command reads the shared settings below. Their descriptions and requirements
 | --- | --- |
 | `ENVIRONMENT` | — |
 | `STORAGE_TARGETS` | — |
+| `ALLOW_INSECURE_TRANSPORT` | `--allow-insecure-transport` |
 | `ENCRYPTION` | `--encryption` |
 | `ML_KEM_768_X25519_IDENTITY_FILE` | — |
 | `X25519_IDENTITY_FILE` | — |
@@ -33,8 +34,8 @@ Command-specific settings:
 
 | Variable | Description | Requirement | CLI flag |
 | --- | --- | --- | --- |
-| `RESTORE_DATABASE_URL` | Target database. Must differ from `DATABASE_URL` when both are set. | Required. | — |
-| `DATABASE_URL` | Source database URL used only to reject a restore into the same database. | Optional. | — |
+| `RESTORE_DATABASE_URL` | Target database. Must differ from `DATABASE_URL` when both are set; the comparison uses the normalized host, the port (default `5432`), and the database name, ignoring user, password, and query. Must use a secure `sslmode` unless insecure transport is opted in. | Required. | — |
+| `DATABASE_URL` | Source database URL used only to reject a restore into the same database, compared by normalized host, port (default `5432`), and database name; user, password, and query are ignored. | Optional. | — |
 | — | Run ID to restore. | Required. | `--run-id` |
 | — | Parallel restore jobs. | Optional; default `1`; range `1`–`64`. | `--jobs` |
 | — | Confirm a destructive restore. | Required. | `--yes` |
@@ -72,7 +73,7 @@ When globals contain `GRANT ... GRANTED BY <role>`, the target cluster must alre
 
 ## Example
 
-This example defines every setting needed to restore with the default algorithm. Replace the placeholders and run it as-is.
+As noted in the README, this is a representative example; prefer injecting secrets from your scheduler or secret manager.
 
 ```bash
 export ENVIRONMENT='production'
@@ -89,7 +90,7 @@ export TRUSTED_MANIFEST_SHA256='<64-lowercase-hex>'
 
 `ENCRYPTION` defaults to `ml-kem-768-x25519`; timeout and logging also use their defaults. See the [shared configuration](README.md#shared-configuration) and the [flags](#environment-and-flags) to override them.
 
-Set `DATABASE_URL` as well if you want the CLI to reject a target that points to the source database. The restore target must already exist and should be empty. A restore drill with the same command should run in an isolated environment: verify first, restore, check schema, row counts, roles, and application reads, then destroy the target.
+Set `DATABASE_URL` as well if you want the CLI to reject a target that points to the source database. The guard compares the normalized host, the port (default `5432`), and the database name, so equivalent URLs that differ only in user, password, or query are still rejected. The restore target must already exist and should be empty. A restore drill with the same command should run in an isolated environment: verify first, restore, check schema, row counts, roles, and application reads, then destroy the target.
 
 ## Related documentation
 

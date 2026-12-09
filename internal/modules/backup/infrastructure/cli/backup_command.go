@@ -62,7 +62,12 @@ type runBackupArgs struct {
 
 // runBackup loads configuration, wires the use case, and reports the result.
 func runBackup(args runBackupArgs) error {
-	overrides := config.Overrides{}
+	overrides := config.Overrides{
+		AllowInsecureTransport: sharedCLI.BoolFlagOverride(sharedCLI.BoolFlagOverrideArgs{
+			Command: args.Command,
+			Name:    sharedCLI.AllowInsecureTransportFlag,
+		}),
+	}
 	if args.Command.Flags().Changed("encryption") {
 		overrides.Encryption = &args.Encryption
 	}

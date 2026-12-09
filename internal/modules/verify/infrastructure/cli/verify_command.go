@@ -79,7 +79,12 @@ func runVerify(args runVerifyArgs) error {
 		})
 	}
 
-	overrides := config.Overrides{}
+	overrides := config.Overrides{
+		AllowInsecureTransport: sharedCLI.BoolFlagOverride(sharedCLI.BoolFlagOverrideArgs{
+			Command: args.Command,
+			Name:    sharedCLI.AllowInsecureTransportFlag,
+		}),
+	}
 	if args.Command.Flags().Changed("encryption") {
 		overrides.Encryption = &args.Encryption
 	}

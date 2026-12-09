@@ -83,7 +83,7 @@ func runReconcile(args runReconcileArgs) error {
 		})
 	}
 
-	cfg, err := loadReplicationConfig()
+	cfg, err := loadReplicationConfig(args.Command)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
