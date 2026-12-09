@@ -118,7 +118,15 @@ func TestBuildChildEnv(t *testing.T) {
 	parent := []string{
 		"PATH=/usr/bin",
 		"HOME=/home/backup",
+		"TMPDIR=/tmp/backup",
+		"TZ=UTC",
+		"LANG=en_US.UTF-8",
+		"SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
+		"PGSSLROOTCERT=/etc/ssl/root.crt",
+		"PGSSLCERT=/etc/ssl/client.crt",
+		"PGSSLKEY=/etc/ssl/client.key",
 		"AWS_REGION=us-east-1",
+		"CI_JOB_TOKEN=ci-secret",
 		"PGHOST=inherited",
 		"PGPORT=9999",
 		"PGDATABASE=inherited",
@@ -137,7 +145,7 @@ func TestBuildChildEnv(t *testing.T) {
 		absent       []string
 	}{
 		{
-			name: "replaces inherited libpq variables and preserves unrelated variables",
+			name: "keeps allowlisted keys and replaces inherited libpq variables",
 			settings: connectionSettings{
 				host:     "db.example.com",
 				port:     "5432",
@@ -148,17 +156,20 @@ func TestBuildChildEnv(t *testing.T) {
 			},
 			passfilePath: "/tmp/pgpass",
 			expected: map[string]string{
-				"PATH":       "/usr/bin",
-				"HOME":       "/home/backup",
-				"AWS_REGION": "us-east-1",
-				"PGHOST":     "db.example.com",
-				"PGPORT":     "5432",
-				"PGDATABASE": "app",
-				"PGUSER":     "backup",
-				"PGSSLMODE":  "require",
-				"PGPASSFILE": "/tmp/pgpass",
+				"PATH":          "/usr/bin",
+				"HOME":          "/home/backup",
+				"TMPDIR":        "/tmp/backup",
+				"TZ":            "UTC",
+				"LANG":          "en_US.UTF-8",
+				"SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+				"PGHOST":        "db.example.com",
+				"PGPORT":        "5432",
+				"PGDATABASE":    "app",
+				"PGUSER":        "backup",
+				"PGSSLMODE":     "require",
+				"PGPASSFILE":    "/tmp/pgpass",
 			},
-			absent: []string{"PGPASSWORD", "PGAPPNAME"},
+			absent: []string{"AWS_REGION", "CI_JOB_TOKEN", "PGPASSWORD", "PGAPPNAME"},
 		},
 		{
 			name: "omits empty optional variables",
@@ -174,7 +185,22 @@ func TestBuildChildEnv(t *testing.T) {
 				"PGUSER":     "backup",
 				"PGPASSFILE": "/tmp/pgpass",
 			},
-			absent: []string{"PGPORT", "PGSSLMODE", "PGPASSWORD"},
+			absent: []string{"PGPORT", "PGSSLMODE", "PGPASSWORD", "AWS_REGION", "CI_JOB_TOKEN"},
+		},
+		{
+			name: "preserves allowlisted client certificate keys",
+			settings: connectionSettings{
+				host:     "db.example.com",
+				database: "app",
+				user:     "backup",
+			},
+			passfilePath: "/tmp/pgpass",
+			expected: map[string]string{
+				"PGSSLROOTCERT": "/etc/ssl/root.crt",
+				"PGSSLCERT":     "/etc/ssl/client.crt",
+				"PGSSLKEY":      "/etc/ssl/client.key",
+			},
+			absent: []string{"PGPASSWORD", "PGAPPNAME"},
 		},
 	}
 

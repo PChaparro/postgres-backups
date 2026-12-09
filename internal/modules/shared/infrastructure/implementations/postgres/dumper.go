@@ -101,7 +101,9 @@ func (d *Dumper) DumpGlobals(
 
 // Version returns the pg_dump version from pg_dump --version.
 func (d *Dumper) Version(ctx context.Context) (string, error) {
-	output, err := exec.CommandContext(ctx, "pg_dump", "--version").Output()
+	cmd := exec.CommandContext(ctx, "pg_dump", "--version")
+	cmd.Env = buildChildEnv(buildChildEnvArgs{parent: os.Environ()})
+	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("read pg_dump version: %w", err)
 	}
