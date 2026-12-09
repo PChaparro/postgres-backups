@@ -15,6 +15,11 @@ func NewRootCommand(version string) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.PersistentFlags().Bool(
+		AllowInsecureTransportFlag,
+		false,
+		"allow plaintext HTTP storage endpoints and PostgreSQL sslmode values below require",
+	)
 
 	return root
 }

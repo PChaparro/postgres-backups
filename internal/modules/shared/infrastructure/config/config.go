@@ -70,6 +70,7 @@ type Config struct {
 	RestoreDatabaseURL     string
 	TrustedManifestSHA256  string
 	AllowUntrustedManifest bool
+	AllowInsecureTransport bool
 	RunTimeout             time.Duration
 	Retention              Retention
 	LogLevel               sharedConstants.LogLevel
@@ -110,8 +111,9 @@ type LoadArgs struct {
 
 // Overrides contains non-secret values supplied by CLI flags.
 type Overrides struct {
-	Encryption  *string
-	Compression *string
+	Encryption             *string
+	Compression            *string
+	AllowInsecureTransport *bool
 }
 
 type rawConfig struct {
@@ -128,6 +130,7 @@ type rawConfig struct {
 	RestoreDatabaseURL         string `envconfig:"RESTORE_DATABASE_URL"`
 	TrustedManifestSHA256      string `envconfig:"TRUSTED_MANIFEST_SHA256"`
 	AllowUntrustedManifest     bool   `envconfig:"ALLOW_UNTRUSTED_MANIFEST" default:"false"`
+	AllowInsecureTransport     bool   `envconfig:"ALLOW_INSECURE_TRANSPORT" default:"false"`
 	RunTimeout                 string `envconfig:"RUN_TIMEOUT" default:"6h"`
 	RetentionEnabled           bool   `envconfig:"RETENTION_ENABLED" default:"true"`
 	RetentionDays              int    `envconfig:"RETENTION_DAYS" default:"30"`
@@ -204,6 +207,9 @@ func applyOverrides(args applyOverridesArgs) {
 	if args.Overrides.Compression != nil {
 		args.Raw.Compression = *args.Overrides.Compression
 	}
+	if args.Overrides.AllowInsecureTransport != nil {
+		args.Raw.AllowInsecureTransport = *args.Overrides.AllowInsecureTransport
+	}
 }
 
 // buildConfigArgs holds the inputs for buildConfig.
@@ -227,16 +233,18 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 
 	if requirements.Database {
 		if err := validateDatabaseURL(validateDatabaseURLArgs{
-			Setting: "DATABASE_URL",
-			Raw:     raw.DatabaseURL,
+			Setting:                "DATABASE_URL",
+			Raw:                    raw.DatabaseURL,
+			AllowInsecureTransport: raw.AllowInsecureTransport,
 		}); err != nil {
 			return nil, err
 		}
 	}
 	if requirements.RestoreTarget {
 		if err := validateRestoreDatabaseURL(restoreDatabaseURLArgs{
-			RestoreURL:  raw.RestoreDatabaseURL,
-			DatabaseURL: raw.DatabaseURL,
+			RestoreURL:             raw.RestoreDatabaseURL,
+			DatabaseURL:            raw.DatabaseURL,
+			AllowInsecureTransport: raw.AllowInsecureTransport,
 		}); err != nil {
 			return nil, err
 		}
@@ -244,6 +252,12 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 
 	targets, err := parseStorageTargets(raw.StorageTargetsRaw)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateTargetTransports(validateTargetTransportsArgs{
+		Targets:       targets,
+		AllowInsecure: raw.AllowInsecureTransport,
+	}); err != nil {
 		return nil, err
 	}
 
@@ -281,6 +295,12 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if raw.AllowInsecureTransport {
+		warnings = append(warnings,
+			"ALLOW_INSECURE_TRANSPORT is enabled: plaintext HTTP storage endpoints and PostgreSQL connections without verified TLS are permitted",
+		)
 	}
 
 	var compression sharedConstants.Compression
@@ -333,6 +353,7 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 		RestoreDatabaseURL:     raw.RestoreDatabaseURL,
 		TrustedManifestSHA256:  strings.TrimSpace(raw.TrustedManifestSHA256),
 		AllowUntrustedManifest: raw.AllowUntrustedManifest,
+		AllowInsecureTransport: raw.AllowInsecureTransport,
 		RunTimeout:             timeout,
 		Retention:              retention,
 		LogLevel:               logLevel,
@@ -361,8 +382,9 @@ func validateRetention(policy Retention) error {
 
 // validateDatabaseURLArgs holds the inputs for validateDatabaseURL.
 type validateDatabaseURLArgs struct {
-	Setting string
-	Raw     string
+	Setting                string
+	Raw                    string
+	AllowInsecureTransport bool
 }
 
 // validateDatabaseURL checks that a configured database URL is a PostgreSQL
@@ -388,31 +410,112 @@ func validateDatabaseURL(args validateDatabaseURLArgs) error {
 		return fmt.Errorf("%s must include a database name", setting)
 	}
 
-	return nil
+	return validateDatabaseSSLMode(validateDatabaseSSLModeArgs{
+		Setting:                setting,
+		SSLMode:                parsed.Query().Get("sslmode"),
+		AllowInsecureTransport: args.AllowInsecureTransport,
+	})
+}
+
+// validateDatabaseSSLModeArgs holds the inputs for validateDatabaseSSLMode.
+type validateDatabaseSSLModeArgs struct {
+	Setting                string
+	SSLMode                string
+	AllowInsecureTransport bool
+}
+
+// validateDatabaseSSLMode requires TLS unless insecure transport is allowed.
+func validateDatabaseSSLMode(args validateDatabaseSSLModeArgs) error {
+	mode := strings.ToLower(strings.TrimSpace(args.SSLMode))
+	switch mode {
+	case "require", "verify-ca", "verify-full":
+		return nil
+	case "":
+		if args.AllowInsecureTransport {
+			return nil
+		}
+		return fmt.Errorf(
+			"%s must set sslmode=require, verify-ca, or verify-full; set --allow-insecure-transport or ALLOW_INSECURE_TRANSPORT=true to permit a connection without verified TLS",
+			args.Setting,
+		)
+	case "disable", "allow", "prefer":
+		if args.AllowInsecureTransport {
+			return nil
+		}
+		return fmt.Errorf(
+			"%s uses sslmode=%s; set sslmode=require, verify-ca, or verify-full, or explicitly set --allow-insecure-transport or ALLOW_INSECURE_TRANSPORT=true",
+			args.Setting,
+			mode,
+		)
+	default:
+		return fmt.Errorf(
+			"%s has unsupported sslmode=%s; use require, verify-ca, or verify-full",
+			args.Setting,
+			mode,
+		)
+	}
 }
 
 // restoreDatabaseURLArgs holds the inputs for validateRestoreDatabaseURL.
 type restoreDatabaseURLArgs struct {
-	RestoreURL  string
-	DatabaseURL string
+	RestoreURL             string
+	DatabaseURL            string
+	AllowInsecureTransport bool
 }
 
 // validateRestoreDatabaseURL validates the explicit restore target and
 // rejects a target that would restore over the configured source database.
 func validateRestoreDatabaseURL(args restoreDatabaseURLArgs) error {
 	if err := validateDatabaseURL(validateDatabaseURLArgs{
-		Setting: "RESTORE_DATABASE_URL",
-		Raw:     args.RestoreURL,
+		Setting:                "RESTORE_DATABASE_URL",
+		Raw:                    args.RestoreURL,
+		AllowInsecureTransport: args.AllowInsecureTransport,
 	}); err != nil {
 		return err
 	}
 
-	if databaseURL := strings.TrimSpace(args.DatabaseURL); databaseURL != "" &&
-		databaseURL == strings.TrimSpace(args.RestoreURL) {
+	sourceURL := strings.TrimSpace(args.DatabaseURL)
+	if sourceURL == "" {
+		return nil
+	}
+
+	sourceTarget, err := normalizedDatabaseTarget(sourceURL)
+	if err != nil {
+		return fmt.Errorf("DATABASE_URL %w", err)
+	}
+	restoreTarget, err := normalizedDatabaseTarget(args.RestoreURL)
+	if err != nil {
+		return fmt.Errorf("RESTORE_DATABASE_URL %w", err)
+	}
+	if sourceTarget == restoreTarget {
 		return fmt.Errorf("RESTORE_DATABASE_URL must differ from DATABASE_URL")
 	}
 
 	return nil
+}
+
+// normalizedDatabaseTarget returns the host, port, and database identity of a
+// PostgreSQL URL so equivalent URLs cannot bypass the restore guard.
+func normalizedDatabaseTarget(raw string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("is not a valid URL")
+	}
+
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("must include a host")
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "5432"
+	}
+	database := strings.Trim(parsed.Path, "/")
+	if database == "" {
+		return "", fmt.Errorf("must include a database name")
+	}
+
+	return strings.Join([]string{host, port, database}, "\x00"), nil
 }
 
 // parseStorageTargets decodes the versioned JSON storage configuration.
@@ -441,6 +544,27 @@ type TargetSelection struct {
 
 	// Replicas receive copies of committed runs.
 	Replicas []StorageTarget
+}
+
+// validateTargetTransportsArgs holds the inputs for validateTargetTransports.
+type validateTargetTransportsArgs struct {
+	Targets       StorageTargets
+	AllowInsecure bool
+}
+
+// validateTargetTransports requires HTTPS storage endpoints unless insecure
+// transport is explicitly allowed.
+func validateTargetTransports(args validateTargetTransportsArgs) error {
+	for _, target := range args.Targets.Targets {
+		if err := endpoint.RequireSecure(endpoint.RequireSecureArgs{
+			Raw:           target.Endpoint,
+			AllowInsecure: args.AllowInsecure,
+		}); err != nil {
+			return fmt.Errorf("STORAGE_TARGETS target %q endpoint %w", target.Name, err)
+		}
+	}
+
+	return nil
 }
 
 // validateTargets validates target fields and returns the single primary plus

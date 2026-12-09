@@ -30,7 +30,7 @@ var (
 func validRawConfig() rawConfig {
 	return rawConfig{
 		Environment:              "test",
-		DatabaseURL:              "postgres://user:password@localhost:5432/app",
+		DatabaseURL:              "postgres://user:password@localhost:5432/app?sslmode=require",
 		StorageTargetsRaw:        validTargetsJSON,
 		Encryption:               "ml-kem-768-x25519",
 		MLKEM768X25519Recipients: testMLKEM768X25519Recipient,
@@ -87,6 +87,42 @@ func TestBuildConfig(t *testing.T) {
 		}
 		if cfg.RunTimeout != 6*time.Hour {
 			t.Fatalf("RunTimeout = %v, want 6h", cfg.RunTimeout)
+		}
+	})
+
+	t.Run("rejects an insecure storage endpoint by default", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.StorageTargetsRaw = strings.Replace(
+			validTargetsJSON,
+			`"bucket":"backups"`,
+			`"bucket":"backups","endpoint":"http://s3.example"`,
+			1,
+		)
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()}); err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+	})
+
+	t.Run("allows an insecure storage endpoint with opt-in", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.AllowInsecureTransport = true
+		raw.StorageTargetsRaw = strings.Replace(
+			validTargetsJSON,
+			`"bucket":"backups"`,
+			`"bucket":"backups","endpoint":"http://s3.example"`,
+			1,
+		)
+
+		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()})
+		if err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
+		}
+		if !cfg.AllowInsecureTransport {
+			t.Fatal("AllowInsecureTransport = false, want true")
+		}
+		if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "ALLOW_INSECURE_TRANSPORT") {
+			t.Fatalf("Warnings = %v, want an ALLOW_INSECURE_TRANSPORT warning", cfg.Warnings)
 		}
 	})
 
@@ -173,7 +209,7 @@ func TestBuildConfigRestoreTarget(t *testing.T) {
 	t.Run("loads an explicit target", func(t *testing.T) {
 		raw := validRawConfig()
 		raw.DatabaseURL = ""
-		raw.RestoreDatabaseURL = "postgres://user:password@restore-host:5432/restored"
+		raw.RestoreDatabaseURL = "postgres://user:password@restore-host:5432/restored?sslmode=require"
 
 		cfg, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{RestoreTarget: true}})
 		if err != nil {
@@ -202,6 +238,16 @@ func TestBuildConfigRestoreTarget(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects an equivalent source database", func(t *testing.T) {
+		raw := validRawConfig()
+		raw.DatabaseURL = "postgres://user:pass@LOCALHOST:5432/app?sslmode=require"
+		raw.RestoreDatabaseURL = "postgres://other:other@localhost/app/?sslmode=require"
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: Requirements{RestoreTarget: true}}); err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+	})
+
 	t.Run("ignores unused restore settings", func(t *testing.T) {
 		raw := validRawConfig()
 		raw.RestoreDatabaseURL = "not-a-url"
@@ -215,13 +261,15 @@ func TestBuildConfigRestoreTarget(t *testing.T) {
 func TestApplyOverrides(t *testing.T) {
 	encryption := "x25519"
 	compression := "zstd"
+	allowInsecure := true
 	raw := validRawConfig()
 
 	applyOverrides(applyOverridesArgs{
 		Raw: &raw,
 		Overrides: Overrides{
-			Encryption:  &encryption,
-			Compression: &compression,
+			Encryption:             &encryption,
+			Compression:            &compression,
+			AllowInsecureTransport: &allowInsecure,
 		},
 	})
 
@@ -231,25 +279,38 @@ func TestApplyOverrides(t *testing.T) {
 	if raw.Compression != compression {
 		t.Fatalf("Compression = %q, want %q", raw.Compression, compression)
 	}
+	if !raw.AllowInsecureTransport {
+		t.Fatal("AllowInsecureTransport = false, want true")
+	}
 }
 
 func TestValidateDatabaseURL(t *testing.T) {
 	tests := []struct {
-		name    string
-		raw     string
-		wantErr bool
+		name          string
+		raw           string
+		allowInsecure bool
+		wantErr       bool
 	}{
-		{name: "postgres scheme", raw: "postgres://user:pass@localhost:5432/app"},
-		{name: "postgresql scheme", raw: "postgresql://user:pass@localhost/app"},
+		{name: "postgres scheme with require", raw: "postgres://user:pass@localhost:5432/app?sslmode=require"},
+		{name: "postgresql scheme with verify-full", raw: "postgresql://user:pass@localhost/app?sslmode=verify-full"},
 		{name: "missing scheme", raw: "localhost:5432/app", wantErr: true},
-		{name: "unsupported scheme", raw: "mysql://user:pass@localhost/app", wantErr: true},
-		{name: "missing host", raw: "postgres:///app", wantErr: true},
-		{name: "missing database", raw: "postgres://user:pass@localhost", wantErr: true},
+		{name: "unsupported scheme", raw: "mysql://user:pass@localhost/app?sslmode=require", wantErr: true},
+		{name: "missing host", raw: "postgres:///app?sslmode=require", wantErr: true},
+		{name: "missing database", raw: "postgres://user:pass@localhost?sslmode=require", wantErr: true},
+		{name: "missing sslmode", raw: "postgres://user:pass@localhost:5432/app", wantErr: true},
+		{name: "insecure sslmode", raw: "postgres://user:pass@localhost:5432/app?sslmode=disable", wantErr: true},
+		{name: "unsupported sslmode", raw: "postgres://user:pass@localhost:5432/app?sslmode=bogus", wantErr: true},
+		{name: "insecure sslmode allowed", raw: "postgres://user:pass@localhost:5432/app?sslmode=disable", allowInsecure: true},
+		{name: "missing sslmode allowed", raw: "postgres://user:pass@localhost:5432/app", allowInsecure: true},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := validateDatabaseURL(validateDatabaseURLArgs{Setting: "DATABASE_URL", Raw: test.raw})
+			err := validateDatabaseURL(validateDatabaseURLArgs{
+				Setting:                "DATABASE_URL",
+				Raw:                    test.raw,
+				AllowInsecureTransport: test.allowInsecure,
+			})
 			if test.wantErr && err == nil {
 				t.Fatal("validateDatabaseURL() error = nil, want an error")
 			}

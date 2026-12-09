@@ -8,6 +8,30 @@ import (
 	"strconv"
 )
 
+// RequireSecureArgs holds the inputs for RequireSecure.
+type RequireSecureArgs struct {
+	Raw           string
+	AllowInsecure bool
+}
+
+// RequireSecure rejects plaintext HTTP endpoints unless insecure transport is
+// explicitly allowed. Empty values use the provider's default HTTPS endpoint.
+func RequireSecure(args RequireSecureArgs) error {
+	if args.AllowInsecure || args.Raw == "" {
+		return nil
+	}
+
+	parsed, err := url.Parse(args.Raw)
+	if err != nil {
+		return errors.New("must be a valid URL")
+	}
+	if parsed.Scheme == "http" {
+		return errors.New("must use https unless --allow-insecure-transport or ALLOW_INSECURE_TRANSPORT=true is set")
+	}
+
+	return nil
+}
+
 // Validate accepts only origin-style HTTP(S) endpoints. Empty values are
 // allowed because they mean the provider's default endpoint.
 func Validate(raw string) error {
