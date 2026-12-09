@@ -22,6 +22,7 @@ The command reads the shared settings below. Their descriptions and requirements
 | --- | --- |
 | `ENVIRONMENT` | — |
 | `STORAGE_TARGETS` | — |
+| `ALLOW_INSECURE_TRANSPORT` | `--allow-insecure-transport` |
 | `ENCRYPTION` | `--encryption` |
 | `ML_KEM_768_X25519_IDENTITY_FILE` | — |
 | `X25519_IDENTITY_FILE` | — |
@@ -72,7 +73,7 @@ With `--output`, the file is written atomically after validation. Without `--for
 
 ## Examples
 
-This first example defines every setting needed to decrypt the database dump with the default algorithm. Replace the placeholders and run it as-is.
+As noted in the README, this is a representative example; prefer injecting secrets from your scheduler or secret manager.
 
 ```bash
 export ENVIRONMENT='production'

@@ -10,7 +10,7 @@ postgres-backups backup [flags]
 
 ## Arguments
 
-`backup` takes no values directly after the command name; every input is passed with a flag or environment variable, and it has no `--run-id` flag; the run ID is generated from the current UTC time plus four random bytes. The only flags are `--encryption` and `--compression`, both string-valued, and they override their environment equivalents for that invocation:
+`backup` takes no values directly after the command name; every input is passed with a flag or environment variable, and it has no `--run-id` flag; the run ID is generated from the current UTC time plus four random bytes. The command-specific flags are `--encryption` and `--compression`, both string-valued, and they override their environment equivalents for that invocation. The persistent `--allow-insecure-transport` flag is shared by every command and documented in [Shared configuration](README.md#shared-configuration):
 
 ```bash
 postgres-backups backup --encryption x25519 --compression zstd
@@ -24,6 +24,7 @@ The command reads the shared settings below. Their descriptions and requirements
 | --- | --- |
 | `ENVIRONMENT` | — |
 | `STORAGE_TARGETS` | — |
+| `ALLOW_INSECURE_TRANSPORT` | `--allow-insecure-transport` |
 | `ENCRYPTION` | `--encryption` |
 | `RETENTION_ENABLED` | — |
 | `RETENTION_DAYS` | — |
@@ -37,7 +38,7 @@ Command-specific settings:
 
 | Variable | Description | Requirement | CLI flag |
 | --- | --- | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection URL for the source database. | Required. | — |
+| `DATABASE_URL` | PostgreSQL connection URL for the source database. Must use a secure `sslmode` unless insecure transport is opted in. | Required. | — |
 | `ML_KEM_768_X25519_RECIPIENTS` | Public recipients for the `ml-kem-768-x25519` algorithm. | Required when `ENCRYPTION=ml-kem-768-x25519`. | — |
 | `X25519_RECIPIENTS` | Public recipients for the `x25519` algorithm. | Required when `ENCRYPTION=x25519`. | — |
 | `COMPRESSION` | Compression passed to `pg_dump`: `gzip`, `zstd`, or `none`. | Optional; default `gzip`. | `--compression` |
@@ -57,7 +58,7 @@ Command-specific settings:
 
 On a failure before the manifest is committed, the command deletes the keys it may have created. If one or more replicas remain incomplete after the primary is committed, the primary stays valid and the command exits `3`.
 
-`backup` passes the PostgreSQL password to `pg_dump` through a temporary `pgpass` file with mode `0600` and removes inherited `PG*` variables from the child process.
+`backup` passes the PostgreSQL password to `pg_dump` through a temporary `pgpass` file with mode `0600`. `pg_dump`/`pg_dumpall` receive only a small allowlist of environment variables (`PATH`, `HOME`, `TMPDIR`, locale, certificate paths, and explicit libpq SSL settings); unrelated credentials are not inherited.
 
 ## Exit codes
 
@@ -77,7 +78,7 @@ On a failure before the manifest is committed, the command deletes the keys it m
 
 ## Example
 
-This example defines every setting needed for a default post-quantum backup. Replace the placeholders and run it as-is.
+As noted in the README, this is a representative example; prefer injecting secrets from your scheduler or secret manager.
 
 ```bash
 export ENVIRONMENT='production'

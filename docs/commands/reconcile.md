@@ -10,7 +10,7 @@ postgres-backups reconcile [flags]
 
 ## Arguments
 
-`reconcile` takes no values directly after the command name; every input is passed with a flag. `--since` sets the lookback window (default `7d`), `--limit` caps the number of runs, and `--target` limits the repair to one replica. `--dry-run`, `--concurrency`, and `--json` control planning, parallelism, and output. There are no shared flags for this command.
+`reconcile` takes no values directly after the command name; every input is passed with a flag. `--since` sets the lookback window (default `7d`), `--limit` caps the number of runs, and `--target` limits the repair to one replica. `--dry-run`, `--concurrency`, and `--json` control planning, parallelism, and output. The only shared setting is the persistent `--allow-insecure-transport` flag documented in [Shared configuration](README.md#shared-configuration).
 
 ## Environment and flags
 
@@ -20,6 +20,7 @@ The command reads the shared settings below. Their descriptions and requirements
 | --- | --- |
 | `ENVIRONMENT` | — |
 | `STORAGE_TARGETS` | — |
+| `ALLOW_INSECURE_TRANSPORT` | `--allow-insecure-transport` |
 | `RETENTION_ENABLED` | — |
 | `RETENTION_DAYS` | — |
 | `RETENTION_MIN_COUNT` | — |
@@ -67,7 +68,7 @@ The command copies ciphertext only; it does not read or write plaintext. `reconc
 
 ## Examples
 
-This first example defines every setting needed to repair the ten newest runs from the last week. Replace the placeholders and run it as-is.
+As noted in the README, this is a representative example; prefer injecting secrets from your scheduler or secret manager.
 
 ```bash
 export ENVIRONMENT='production'

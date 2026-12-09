@@ -15,12 +15,13 @@ Each page covers the synopsis, flags, required environment, behavior, and exampl
 
 Commands read the process environment and, in development, an optional `.env` file. The settings below are used by more than one command; each command page lists every setting it uses and links here for shared descriptions and requirements.
 
-| Variable | Description | Requirement |
-| --- | --- | --- |
-| `ENVIRONMENT` | Runtime mode: `development`, `production`, or `test`. Development loads `.env`; other modes use the process environment only. | Optional; default `development`. |
-| `STORAGE_TARGETS` | Versioned JSON with exactly one primary target and zero or more replicas. See [STORAGE_TARGETS](#storage_targets). | Required by every command. |
-| `LOG_LEVEL` | Structured log level: `debug`, `info`, `warn`, or `error`. | Optional; default `info`. |
-| `LOG_FORMAT` | Log encoding: `json` or `text`. | Optional; default `json`. |
+| Variable | Description | Requirement | CLI flag |
+| --- | --- | --- | --- |
+| `ENVIRONMENT` | Runtime mode: `development`, `production`, or `test`. Development loads `.env`; other modes use the process environment only. | Optional; default `development`. | — |
+| `STORAGE_TARGETS` | Versioned JSON with exactly one primary target and zero or more replicas. See [STORAGE_TARGETS](#storage_targets). | Required by every command. | — |
+| `ALLOW_INSECURE_TRANSPORT` | Permit http storage endpoints and PostgreSQL sslmode values below require. | Optional; default false. | `--allow-insecure-transport` |
+| `LOG_LEVEL` | Structured log level: `debug`, `info`, `warn`, or `error`. | Optional; default `info`. | — |
+| `LOG_FORMAT` | Log encoding: `json` or `text`. | Optional; default `json`. | — |
 
 ### STORAGE_TARGETS
 
@@ -42,13 +43,13 @@ Each target has these fields:
 | `provider` | Storage provider. | Required; must be `s3`. |
 | `bucket` | Bucket name. | Required. |
 | `region` | Provider region. | Required. |
-| `endpoint` | Origin URL for an S3-compatible provider, such as `https://s3.example.com`. Empty uses the provider default. | Optional. Must use `http` or `https`, with no path, query, fragment, or user information. |
+| `endpoint` | Origin URL for an S3-compatible provider, such as `https://s3.example.com`. Empty uses the provider default. | Optional. Must use `https`; `http` is rejected unless `ALLOW_INSECURE_TRANSPORT=true` or `--allow-insecure-transport` is set. No path, query, fragment, or user information. |
 | `prefix` | Object key prefix. Empty uses the bucket root. | Optional. Must not contain backslashes or `..` segments. |
 | `force_path_style` | Use path-style addressing instead of virtual-hosted-style addressing. | Optional; JSON boolean. |
 | `access_key_id` | Access key ID. | Required. |
 | `secret_access_key` | Secret access key. | Required. |
 
-Target names must be unique, and two targets must not resolve to the same provider, endpoint, bucket, and prefix. Write the JSON to a temporary file and compact it with `jq -c . <file>` before exporting it.
+Target names must be unique, and two targets must not resolve to the same provider, endpoint, bucket, and prefix. If you keep the JSON in a file, protect it with mode `0600`; `jq -c . <file>` produces the compact form.
 
 ### Encryption and recovery
 

@@ -10,7 +10,7 @@ postgres-backups replicate [flags]
 
 ## Arguments
 
-`replicate` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. `--target` limits the repair to one replica; `--dry-run`, `--concurrency`, and `--json` control planning, parallelism, and output. There are no shared flags for this command.
+`replicate` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. `--target` limits the repair to one replica; `--dry-run`, `--concurrency`, and `--json` control planning, parallelism, and output. The only shared setting is the persistent `--allow-insecure-transport` flag documented in [Shared configuration](README.md#shared-configuration).
 
 ## Environment and flags
 
@@ -20,6 +20,7 @@ The command reads the shared settings below. Their descriptions and requirements
 | --- | --- |
 | `ENVIRONMENT` | — |
 | `STORAGE_TARGETS` | — |
+| `ALLOW_INSECURE_TRANSPORT` | `--allow-insecure-transport` |
 | `RETENTION_ENABLED` | — |
 | `RETENTION_DAYS` | — |
 | `RETENTION_MIN_COUNT` | — |
@@ -44,13 +45,13 @@ Command-specific flags:
 
 1. Validate the run ID and `--concurrency`.
 2. Confirm the primary has both `database.dump.enc` and `manifest.json.enc`. If either is missing, fail before writing to any replica.
-3. List every object under the primary run prefix with full pagination.
+3. List every object under the primary run prefix with full pagination. Non-canonical keys are rejected before any copy.
 4. For each selected replica, `Stat` each target key. Copy data objects that are missing or have a different size, with bounded concurrency.
 5. Copy `manifest.json.enc` last and verify the copied size.
 6. With `--dry-run`, report pending copies and write nothing.
 7. Exit `3` if any replica remains incomplete. If the command is not a dry run and termination succeeded, apply retention when enabled.
 
-The operation is idempotent: an already complete replica produces no writes. A failure on one target does not stop the other targets. Only canonical objects inside the run prefix are copied. The command copies ciphertext only; it does not read or write plaintext.
+The operation is idempotent: an already complete replica produces no writes. A failure on one target does not stop the other targets. Non-canonical keys under the prefix of the run are rejected before copying; only `database.dump.enc`, `globals.sql.enc`, and `manifest.json.enc` are copied. The command copies ciphertext only; it does not read or write plaintext.
 
 ## Exit codes
 
@@ -67,7 +68,7 @@ The operation is idempotent: an already complete replica produces no writes. A f
 
 ## Examples
 
-This first example defines every setting needed to repair all replica targets. Replace the placeholders and run it as-is.
+As noted in the README, this is a representative example; prefer injecting secrets from your scheduler or secret manager.
 
 ```bash
 export ENVIRONMENT='production'
