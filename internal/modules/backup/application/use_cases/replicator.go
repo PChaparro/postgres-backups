@@ -88,6 +88,13 @@ func ReplicateRun(
 			err,
 		)
 	}
+	if err := validateRunKeys(validateRunKeysArgs{
+		RunID:   args.RunID,
+		Objects: objects,
+		Keys:    sourceKeys,
+	}); err != nil {
+		return backupDTO.ReplicateRunResult{}, err
+	}
 
 	if _, err := sourceObject(sourceObjectArgs{
 		Objects: objects,
@@ -170,6 +177,46 @@ func listRunObjects(args listRunObjectsArgs) ([]sharedDefinitions.ListedObject, 
 		}
 		token = page.NextToken
 	}
+}
+
+// validateRunKeysArgs holds the inputs for validateRunKeys.
+type validateRunKeysArgs struct {
+	RunID   string
+	Objects []sharedDefinitions.ListedObject
+	Keys    domainManifest.ObjectKeys
+}
+
+// validateRunKeys rejects object keys that are not canonical for the run and
+// repeated canonical keys. The optional globals object may be absent.
+func validateRunKeys(args validateRunKeysArgs) error {
+	canonical := map[string]struct{}{
+		args.Keys.Database: {},
+		args.Keys.Globals:  {},
+		args.Keys.Manifest: {},
+	}
+
+	seen := make(map[string]struct{}, len(args.Objects))
+	for _, object := range args.Objects {
+		if _, ok := canonical[object.Key]; !ok {
+			return fmt.Errorf(
+				"%w: run %s contains unexpected object key %q",
+				backupErrors.ErrInvalidBackup,
+				args.RunID,
+				object.Key,
+			)
+		}
+		if _, duplicate := seen[object.Key]; duplicate {
+			return fmt.Errorf(
+				"%w: run %s lists object key %q more than once",
+				backupErrors.ErrInvalidBackup,
+				args.RunID,
+				object.Key,
+			)
+		}
+		seen[object.Key] = struct{}{}
+	}
+
+	return nil
 }
 
 // replicateTargetArgs holds the inputs for replicateTarget.
