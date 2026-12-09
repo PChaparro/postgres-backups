@@ -4,12 +4,6 @@ skip_ci = "[skip ci]"
 ignore_merge_commits = true
 tag_prefix = "v"
 
-# Hooks config
-post_bump_hooks = [
-    "git push origin",
-    "git push origin --tags"
-]
-
 # Changelog config
 [changelog]
 path = "CHANGELOG.md"
