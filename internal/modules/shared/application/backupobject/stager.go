@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 
 	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
@@ -62,6 +63,22 @@ func (stager *Stager) Stage(
 	if request.Key == "" {
 		return StagedObject{}, fmt.Errorf("object key is required")
 	}
+	if request.Object.CiphertextSize < 0 {
+		return StagedObject{}, fmt.Errorf(
+			"object %q manifest ciphertext size %d is invalid",
+			request.Key,
+			request.Object.CiphertextSize,
+		)
+	}
+	// The download is bounded by the declared size plus one byte, so the
+	// increment must not overflow.
+	if request.Object.CiphertextSize >= math.MaxInt64 {
+		return StagedObject{}, fmt.Errorf(
+			"object %q manifest ciphertext size %d is invalid",
+			request.Key,
+			request.Object.CiphertextSize,
+		)
+	}
 
 	var plaintextPath string
 	published := false
@@ -82,6 +99,17 @@ func (stager *Stager) Stage(
 	defer func() {
 		_ = object.Body.Close()
 	}()
+
+	// When the store reports a size, reject a mismatch before reserving disk
+	// space for a body that cannot match the manifest.
+	if object.Size >= 0 && object.Size != request.Object.CiphertextSize {
+		return StagedObject{}, fmt.Errorf(
+			"object %q store reports %d ciphertext bytes, manifest declares %d",
+			request.Key,
+			object.Size,
+			request.Object.CiphertextSize,
+		)
+	}
 
 	ciphertextFile, err := securefile.CreateTemp(securefile.CreateTempArgs{
 		Pattern: "postgres-backups-ciphertext-*",
@@ -104,8 +132,11 @@ func (stager *Stager) Stage(
 	}()
 
 	ciphertextSize, err := copyWithContext(copyWithContextArgs{
-		Context:     ctx,
-		Source:      object.Body,
+		Context: ctx,
+		Source: io.LimitReader(
+			object.Body,
+			request.Object.CiphertextSize+1,
+		),
 		Destination: ciphertextFile,
 	})
 	if err != nil {

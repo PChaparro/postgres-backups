@@ -9,8 +9,10 @@ import (
 
 	backupUseCases "github.com/PChaparro/postgres-backups/internal/modules/backup/application/use_cases"
 	sharedDefinitions "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
+	sharedCLI "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/cli"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/logging"
+	"github.com/spf13/cobra"
 )
 
 // ReplicationDependencies provides the adapters used by replication commands.
@@ -21,9 +23,15 @@ type ReplicationDependencies struct {
 
 // loadReplicationConfig loads configuration that does not consume the source
 // database, recipients, or a private identity.
-func loadReplicationConfig() (*config.Config, error) {
+func loadReplicationConfig(command *cobra.Command) (*config.Config, error) {
 	return config.Load(config.LoadArgs{
 		Requirements: config.Requirements{Retention: true},
+		Overrides: config.Overrides{
+			AllowInsecureTransport: sharedCLI.BoolFlagOverride(sharedCLI.BoolFlagOverrideArgs{
+				Command: command,
+				Name:    sharedCLI.AllowInsecureTransportFlag,
+			}),
+		},
 	})
 }
 

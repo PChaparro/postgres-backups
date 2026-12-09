@@ -36,9 +36,10 @@ func (e *Environment) RunCLI(ctx context.Context, args CLIArgs) (*CLIResult, err
 	}
 
 	environment := map[string]string{
-		"ENVIRONMENT": "test",
-		"TMPDIR":      directory,
-		"GOCOVERDIR":  e.Coverage,
+		"ENVIRONMENT":              "test",
+		"TMPDIR":                   directory,
+		"GOCOVERDIR":               e.Coverage,
+		"ALLOW_INSECURE_TRANSPORT": "true",
 	}
 	for key, value := range args.Env {
 		environment[key] = value

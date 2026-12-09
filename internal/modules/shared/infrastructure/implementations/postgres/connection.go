@@ -42,7 +42,7 @@ func parseDatabaseURL(raw string) (connectionSettings, error) {
 		host:     parsed.Hostname(),
 		port:     parsed.Port(),
 		database: strings.TrimPrefix(parsed.Path, "/"),
-		sslMode:  parsed.Query().Get("sslmode"),
+		sslMode:  strings.ToLower(strings.TrimSpace(parsed.Query().Get("sslmode"))),
 	}
 	if parsed.User != nil {
 		settings.user = parsed.User.Username()
@@ -66,12 +66,12 @@ type buildChildEnvArgs struct {
 	passfilePath string
 }
 
-// buildChildEnv returns a child environment without inherited libpq variables and with the pg_dump connection variables.
+// buildChildEnv returns an allowlisted parent environment plus the pg_dump connection variables.
 func buildChildEnv(args buildChildEnvArgs) []string {
 	env := make([]string, 0, len(args.parent)+6)
 	for _, entry := range args.parent {
 		key, _, _ := strings.Cut(entry, "=")
-		if isPostgresEnv(key) {
+		if !isAllowedChildEnvKey(key) {
 			continue
 		}
 		env = append(env, entry)
@@ -99,9 +99,20 @@ func buildChildEnv(args buildChildEnvArgs) []string {
 	return env
 }
 
-// isPostgresEnv reports whether key is an inherited libpq environment variable.
-func isPostgresEnv(key string) bool {
-	return strings.HasPrefix(key, "PG")
+// isAllowedChildEnvKey reports whether key may be propagated from the parent
+// environment to PostgreSQL tool processes. Only runtime, locale, certificate,
+// and Windows system keys are allowed, so credentials and unrelated variables
+// never reach the child.
+func isAllowedChildEnvKey(key string) bool {
+	switch key {
+	case "PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
+		"SSL_CERT_FILE", "SSL_CERT_DIR",
+		"PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGSSLCRL", "PGSSLCRLDIR",
+		"SYSTEMROOT", "WINDIR":
+		return true
+	default:
+		return false
+	}
 }
 
 // passfileLine builds a pgpass line for settings, escaping backslashes and colons in every field.

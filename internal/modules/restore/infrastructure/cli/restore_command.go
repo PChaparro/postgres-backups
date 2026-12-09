@@ -86,7 +86,12 @@ func runRestore(args runRestoreArgs) error {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{Code: 1, Err: err})
 	}
 
-	overrides := config.Overrides{}
+	overrides := config.Overrides{
+		AllowInsecureTransport: sharedCLI.BoolFlagOverride(sharedCLI.BoolFlagOverrideArgs{
+			Command: args.Command,
+			Name:    sharedCLI.AllowInsecureTransportFlag,
+		}),
+	}
 	if args.Command.Flags().Changed("encryption") {
 		overrides.Encryption = &args.Encryption
 	}
