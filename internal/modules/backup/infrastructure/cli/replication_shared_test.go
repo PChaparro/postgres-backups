@@ -9,9 +9,18 @@ import (
 )
 
 func TestSelectReplicationTargets(t *testing.T) {
+	newReplica := func(name string) *config.S3Target {
+		return &config.S3Target{
+			TargetMeta: config.TargetMeta{
+				TargetName:     name,
+				TargetRole:     sharedConstants.StorageRoleReplica,
+				TargetProvider: config.StorageProviderS3,
+			},
+		}
+	}
 	replicas := []config.StorageTarget{
-		{Name: "replica-a", Role: sharedConstants.StorageRoleReplica},
-		{Name: "replica-b", Role: sharedConstants.StorageRoleReplica},
+		newReplica("replica-a"),
+		newReplica("replica-b"),
 	}
 
 	tests := []struct {
@@ -21,10 +30,27 @@ func TestSelectReplicationTargets(t *testing.T) {
 		wantCount int
 		wantErr   bool
 	}{
-		{name: "all replicas", targets: replicas, wantCount: 2},
-		{name: "named replica", targets: replicas, selected: "replica-b", wantCount: 1},
-		{name: "no replicas", wantErr: true},
-		{name: "unknown replica", targets: replicas, selected: "missing", wantErr: true},
+		{
+			name:      "all replicas",
+			targets:   replicas,
+			wantCount: 2,
+		},
+		{
+			name:      "named replica",
+			targets:   replicas,
+			selected:  "replica-b",
+			wantCount: 1,
+		},
+		{
+			name:    "no replicas",
+			wantErr: true,
+		},
+		{
+			name:     "unknown replica",
+			targets:  replicas,
+			selected: "missing",
+			wantErr:  true,
+		},
 	}
 
 	for _, test := range tests {

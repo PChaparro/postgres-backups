@@ -12,7 +12,7 @@ Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulti
 
 - 🔐 **Encryption:** client-side encryption is mandatory before upload; `ml-kem-768-x25519` is the default post-quantum algorithm, `x25519` is the classical algorithm, and the algorithm set is extensible.
 - 🐘 **PostgreSQL:** supports PostgreSQL 16, 17, and 18 client tools (default 18); use a client major greater than or equal to the server major.
-- 🪣 **Storage:** S3-compatible object storage is supported today, and the storage layer is extensible to other backends.
+- 🪣 **Storage:** S3-compatible object storage and Google Cloud Storage are supported today, and the storage layer is extensible to other backends.
 - 🛟 **Recovery:** explicit `verify`, `decrypt`, and `restore` commands.
 - 🔁 **Redundancy:** one primary plus zero or more replicas, with `replicate` and `reconcile` to repair missing objects; this topology supports the 3-2-1 backup rule (three copies, two storage types, one offsite).
 - 🧹 **Retention:** automatic deletion of old, complete runs.
@@ -22,6 +22,7 @@ Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulti
 | Document | Contents |
 | --- | --- |
 | [`docs/commands/README.md`](docs/commands/README.md) | Index of command documentation. |
+| [`docs/storage-targets.md`](docs/storage-targets.md) | `STORAGE_TARGETS` schema, provider fields, credentials, and validation. |
 | [`docs/operations.md`](docs/operations.md) | Operational runbook: scheduling, monitoring, retention, repair, recovery, and key management. |
 | [`docs/development.md`](docs/development.md) | Local development setup, Make targets, tests, formatting, and tooling. |
 | [`docs/providers/README.md`](docs/providers/README.md) | Storage provider compatibility and validation status. |
@@ -102,7 +103,7 @@ export STORAGE_TARGETS='{
 export ML_KEM_768_X25519_RECIPIENTS='<ml-kem-768-x25519-public-recipient>'
 ```
 
-`STORAGE_TARGETS` is a compact JSON string; the example is formatted for readability and the CLI accepts the whitespace. Leave `endpoint` empty for AWS S3. For an S3-compatible provider, set the full HTTPS origin, for example `https://s3.example.com`; an `http://` endpoint is rejected unless `ALLOW_INSECURE_TRANSPORT=true` or `--allow-insecure-transport` is set. Set `force_path_style` to `true` only when the provider or an older bucket requires it. Use exactly one `primary` target; additional targets use `"role": "replica"`.
+`STORAGE_TARGETS` is a compact JSON string; the example is formatted for readability. For the full schema, common and provider-specific fields, validation rules, and mixed-provider examples, see [storage targets](docs/storage-targets.md). 
 
 `DATABASE_URL` must use a secure TLS mode (`sslmode=require`, `verify-ca`, or `verify-full`). `sslmode=disable`, `allow`, `prefer`, or a missing `sslmode` are rejected by default; the `ALLOW_INSECURE_TRANSPORT=true` / `--allow-insecure-transport` opt-in permits them and emits a warning.
 

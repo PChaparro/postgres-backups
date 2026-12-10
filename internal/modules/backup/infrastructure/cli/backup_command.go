@@ -24,7 +24,7 @@ type Dependencies struct {
 	Version      string
 	NewDumper    func() sharedDefinitions.Dumper
 	NewEncryptor func(sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Encryptor, error)
-	NewStore     func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
+	NewStore     func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 }
 
 // NewBackupCommand returns the one-shot backup command.
@@ -113,7 +113,7 @@ func runBackup(args runBackupArgs) error {
 		})
 	}
 
-	store, err := args.Dependencies.NewStore(cfg.Primary)
+	store, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -123,16 +123,16 @@ func runBackup(args runBackupArgs) error {
 
 	replicas := make([]backupUseCases.ReplicaTarget, 0, len(cfg.Replicas))
 	for _, target := range cfg.Replicas {
-		replicaStore, err := args.Dependencies.NewStore(target)
+		replicaStore, err := args.Dependencies.NewStore(args.Command.Context(), target)
 		if err != nil {
 			return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 				Code: 1,
-				Err:  fmt.Errorf("creating replica store %q: %w", target.Name, err),
+				Err:  fmt.Errorf("creating replica store %q: %w", target.Name(), err),
 			})
 		}
 		replicas = append(replicas, backupUseCases.ReplicaTarget{
-			Name:   target.Name,
-			Prefix: target.Prefix,
+			Name:   target.Name(),
+			Prefix: target.Prefix(),
 			Store:  replicaStore,
 		})
 	}
@@ -153,7 +153,7 @@ func runBackup(args runBackupArgs) error {
 		Compression:    cfg.Compression,
 		Encryption:     cfg.Encryption,
 		Recipients:     cfg.Recipients,
-		Prefix:         cfg.Primary.Prefix,
+		Prefix:         cfg.Primary.Prefix(),
 		ToolVersion:    args.Dependencies.Version,
 		IncludeGlobals: cfg.IncludeGlobals,
 	})
@@ -164,7 +164,7 @@ func runBackup(args runBackupArgs) error {
 	logger.Info(
 		"backup committed",
 		zap.String("command", "backup"),
-		zap.String("target", cfg.Primary.Name),
+		zap.String("target", cfg.Primary.Name()),
 		zap.String("outcome", "committed"),
 		zap.String("run_id", result.RunID),
 		zap.String("manifest_sha256", result.ManifestSHA256),
@@ -175,7 +175,7 @@ func runBackup(args runBackupArgs) error {
 		logger.Info(
 			"backup object committed",
 			zap.String("command", "backup"),
-			zap.String("target", cfg.Primary.Name),
+			zap.String("target", cfg.Primary.Name()),
 			zap.String("outcome", "committed"),
 			zap.String("run_id", result.RunID),
 			zap.String("kind", object.Kind),
@@ -207,7 +207,7 @@ func runBackup(args runBackupArgs) error {
 			Code: 3,
 			Err: fmt.Errorf(
 				"backup committed to primary %q but replica targets failed: %s",
-				cfg.Primary.Name,
+				cfg.Primary.Name(),
 				strings.Join(failedReplicas, ", "),
 			),
 		})
@@ -219,8 +219,8 @@ func runBackup(args runBackupArgs) error {
 		Command: "backup",
 		Policy:  cfg.Retention,
 		Primary: retentionUseCases.Target{
-			Name:   cfg.Primary.Name,
-			Prefix: cfg.Primary.Prefix,
+			Name:   cfg.Primary.Name(),
+			Prefix: cfg.Primary.Prefix(),
 			Store:  store,
 		},
 		Replicas: retentionTargets(retentionTargetsArgs{Replicas: replicas}),

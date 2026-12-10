@@ -17,6 +17,7 @@ import (
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
 	agemlkem768x25519 "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/agemlkem768x25519"
 	agex25519 "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/agex25519"
+	gcsAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/gcs"
 	postgresAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/postgres"
 	s3Adapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/s3"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/logging"
@@ -31,16 +32,30 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	newStore := func(target config.StorageTarget) (sharedDefinitions.ObjectStore, error) {
-		return s3Adapter.NewStore(s3Adapter.Config{
-			Name:            target.Name,
-			Bucket:          target.Bucket,
-			Region:          target.Region,
-			Endpoint:        target.Endpoint,
-			ForcePathStyle:  target.ForcePathStyle,
-			AccessKeyID:     target.AccessKeyID,
-			SecretAccessKey: target.SecretAccessKey,
-		})
+	newStore := func(ctx context.Context, target config.StorageTarget) (sharedDefinitions.ObjectStore, error) {
+		switch typed := target.(type) {
+		case *config.S3Target:
+			return s3Adapter.NewStore(s3Adapter.Config{
+				Name:            typed.Name(),
+				Bucket:          typed.Bucket,
+				Region:          typed.Region,
+				Endpoint:        typed.EndpointURL,
+				ForcePathStyle:  typed.ForcePathStyle,
+				AccessKeyID:     typed.AccessKeyID,
+				SecretAccessKey: typed.SecretAccessKey,
+			})
+		case *config.GCSTarget:
+			return gcsAdapter.NewStore(ctx, gcsAdapter.Config{
+				Name:            typed.Name(),
+				Bucket:          typed.Bucket,
+				Endpoint:        typed.EndpointURL,
+				CredentialsFile: typed.CredentialsFile,
+				CredentialsJSON: typed.CredentialsJSON,
+				CredentialsADC:  typed.CredentialsADC,
+			})
+		default:
+			return nil, fmt.Errorf("unsupported storage provider %q", target.Provider())
+		}
 	}
 	newEncryptor := func(algorithm sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Encryptor, error) {
 		switch algorithm {

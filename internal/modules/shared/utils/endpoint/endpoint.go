@@ -1,4 +1,4 @@
-// Package endpoint validates S3-compatible endpoint URLs.
+// Package endpoint validates object storage endpoint URLs.
 package endpoint
 
 import (

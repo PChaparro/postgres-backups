@@ -38,10 +38,17 @@ func RequireLog(t *testing.T, args LogArgs) map[string]any {
 	return entry
 }
 
+// objectBucket is the subset of a bucket handle used by assertions. Both the
+// S3 and GCS harness buckets implement it.
+type objectBucket interface {
+	StatObject(context.Context, StatObjectArgs) (int64, error)
+	ObjectExists(context.Context, ObjectArgs) (bool, error)
+}
+
 // ObjectExistsArgs holds the inputs for RequireObject.
 type ObjectExistsArgs struct {
 	Context context.Context
-	Bucket  *Bucket
+	Bucket  objectBucket
 	Key     string
 	Size    int64
 }
@@ -61,7 +68,7 @@ func RequireObject(t *testing.T, args ObjectExistsArgs) {
 // ObjectMissingArgs holds the inputs for RequireObjectMissing.
 type ObjectMissingArgs struct {
 	Context context.Context
-	Bucket  *Bucket
+	Bucket  objectBucket
 	Key     string
 }
 

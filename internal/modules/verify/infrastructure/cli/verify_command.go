@@ -23,7 +23,7 @@ import (
 // Dependencies provides the concrete adapters used by the verify command.
 type Dependencies struct {
 	Version      string
-	NewStore     func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
+	NewStore     func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 	NewDecryptor func(sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Decryptor, error)
 	NewRestorer  func() sharedDefinitions.Restorer
 }
@@ -150,7 +150,7 @@ func runVerify(args runVerifyArgs) error {
 		})
 	}
 
-	store, err := args.Dependencies.NewStore(cfg.Primary)
+	store, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -176,7 +176,7 @@ func runVerify(args runVerifyArgs) error {
 	startedAt := time.Now()
 	result, err := useCase.Execute(runContext, verifyDTO.VerifyBackupRequest{
 		RunID:          args.RunID,
-		Prefix:         cfg.Primary.Prefix,
+		Prefix:         cfg.Primary.Prefix(),
 		Algorithm:      cfg.Encryption,
 		IdentityFile:   cfg.IdentityFile,
 		ExpectedSHA256: trust.ExpectedSHA256,
@@ -189,7 +189,7 @@ func runVerify(args runVerifyArgs) error {
 	logger.Info(
 		"backup verified",
 		zap.String("command", "verify"),
-		zap.String("target", cfg.Primary.Name),
+		zap.String("target", cfg.Primary.Name()),
 		zap.String("outcome", "verified"),
 		zap.String("run_id", result.RunID),
 		zap.String("manifest_sha256", result.ManifestSHA256),
@@ -201,7 +201,7 @@ func runVerify(args runVerifyArgs) error {
 		logger.Info(
 			"backup object verified",
 			zap.String("command", "verify"),
-			zap.String("target", cfg.Primary.Name),
+			zap.String("target", cfg.Primary.Name()),
 			zap.String("outcome", "verified"),
 			zap.String("run_id", result.RunID),
 			zap.String("kind", object.Kind),

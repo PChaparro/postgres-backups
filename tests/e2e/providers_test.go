@@ -15,7 +15,8 @@ func TestStorageProviderCoverage(t *testing.T) {
 	}
 
 	covered := map[config.StorageProvider]bool{
-		config.StorageProviderS3: true,
+		config.StorageProviderS3:  true,
+		config.StorageProviderGCS: true,
 	}
 
 	for _, provider := range config.AllStorageProviders {

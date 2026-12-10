@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.0](https://github.com/PChaparro/postgres-backups/compare/8f4e89f9ac2b1900403e1b5371abbccc52fa3fa0..v0.2.0) - 2026-12-10
+#### Features
+- (**storage**) add Google Cloud Storage provider (#9) - ([8f4e89f](https://github.com/PChaparro/postgres-backups/commit/8f4e89f9ac2b1900403e1b5371abbccc52fa3fa0)) - Pedro Chaparro
+
+- - -
+
 ## [v0.1.1](https://github.com/PChaparro/postgres-backups/compare/55a7c9ca53899ec492c8f8098ceb8bd7967affd6..v0.1.1) - 2026-12-09
 #### Bug Fixes
 - (**security**) require secure transport and harden trust boundaries (#7) - ([f5d0da8](https://github.com/PChaparro/postgres-backups/commit/f5d0da80404ac5f59ca710e3b5f8af9647059ad9)) - Pedro Chaparro
