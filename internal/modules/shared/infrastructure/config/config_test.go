@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,8 @@ func backupRequirements() Requirements {
 }
 
 const validTargetsJSON = `{"version":1,"targets":[{"name":"primary","role":"primary","provider":"s3","bucket":"backups","region":"us-east-1","access_key_id":"access","secret_access_key":"secret"}]}`
+
+const gcsTargetsJSON = `{"version":1,"targets":[{"name":"gcs","role":"primary","provider":"gcs","bucket":"backups","credentials_adc":true}]}`
 
 var (
 	testMLKEM768X25519Recipient    = mustMLKEM768X25519Recipient()
@@ -76,8 +79,8 @@ func TestBuildConfig(t *testing.T) {
 			t.Fatalf("buildConfig() error = %v", err)
 		}
 
-		if cfg.Primary.Name != "primary" {
-			t.Fatalf("Primary.Name = %q, want primary", cfg.Primary.Name)
+		if cfg.Primary.Name() != "primary" {
+			t.Fatalf("Primary.Name() = %q, want primary", cfg.Primary.Name())
 		}
 		if cfg.Encryption != "ml-kem-768-x25519" {
 			t.Fatalf("Encryption = %q, want ml-kem-768-x25519", cfg.Encryption)
@@ -139,6 +142,31 @@ func TestBuildConfig(t *testing.T) {
 		}
 		if !strings.HasPrefix(cfg.Warnings[0], "X25519_RECIPIENTS") {
 			t.Fatalf("warning = %q, want X25519_RECIPIENTS", cfg.Warnings[0])
+		}
+	})
+
+	t.Run("rejects the GCS emulator outside the test environment", func(t *testing.T) {
+		t.Setenv("STORAGE_EMULATOR_HOST", "http://127.0.0.1:4443")
+		raw := validRawConfig()
+		raw.Environment = "production"
+		raw.StorageTargetsRaw = gcsTargetsJSON
+
+		_, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()})
+		if err == nil {
+			t.Fatal("buildConfig() error = nil, want an error")
+		}
+		if !strings.Contains(err.Error(), "STORAGE_EMULATOR_HOST") {
+			t.Fatalf("buildConfig() error = %q, want STORAGE_EMULATOR_HOST", err)
+		}
+	})
+
+	t.Run("allows the GCS emulator in the test environment", func(t *testing.T) {
+		t.Setenv("STORAGE_EMULATOR_HOST", "http://127.0.0.1:4443")
+		raw := validRawConfig()
+		raw.StorageTargetsRaw = gcsTargetsJSON
+
+		if _, err := buildConfig(buildConfigArgs{Raw: raw, Requirements: backupRequirements()}); err != nil {
+			t.Fatalf("buildConfig() error = %v", err)
 		}
 	})
 }
@@ -331,6 +359,72 @@ func TestParseStorageTargets(t *testing.T) {
 		{name: "invalid JSON", raw: `{`, wantErr: true},
 		{name: "unsupported version", raw: `{"version":2,"targets":[]}`, wantErr: true},
 		{name: "empty targets", raw: `{"version":1,"targets":[]}`, wantErr: true},
+		{
+			name: "gcs with adc",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "gcs",
+						"role": "primary",
+						"provider": "gcs",
+						"bucket": "backups",
+						"credentials_adc": true
+					}
+				]
+			}`,
+		},
+		{
+			name: "gcs with inline credentials",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "gcs",
+						"role": "primary",
+						"provider": "gcs",
+						"bucket": "backups",
+						"credentials_json": "{\"type\":\"service_account\",\"project_id\":\"project\",\"client_email\":\"backup@project.iam.gserviceaccount.com\",\"private_key\":\"key\"}"
+					}
+				]
+			}`,
+		},
+		{
+			name: "gcs rejects s3 fields",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "gcs",
+						"role": "primary",
+						"provider": "gcs",
+						"bucket": "backups",
+						"region": "us-east-1",
+						"credentials_adc": true
+					}
+				]
+			}`,
+			wantErr: true,
+		},
+		{
+			name: "s3 rejects gcs fields",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "primary",
+						"role": "primary",
+						"provider": "s3",
+						"bucket": "backups",
+						"region": "us-east-1",
+						"access_key_id": "access",
+						"secret_access_key": "secret",
+						"credentials_adc": true
+					}
+				]
+			}`,
+			wantErr: true,
+		},
 	}
 
 	for _, test := range tests {
@@ -347,14 +441,70 @@ func TestParseStorageTargets(t *testing.T) {
 }
 
 func TestValidateTargets(t *testing.T) {
-	primary := StorageTarget{
-		Name:            "primary",
-		Role:            sharedConstants.StorageRolePrimary,
-		Provider:        StorageProviderS3,
+	primary := &S3Target{
+		TargetMeta: TargetMeta{
+			TargetName:     "primary",
+			TargetRole:     sharedConstants.StorageRolePrimary,
+			TargetProvider: StorageProviderS3,
+		},
 		Bucket:          "backups",
 		Region:          "us-east-1",
 		AccessKeyID:     "access",
 		SecretAccessKey: "secret",
+	}
+	type replicaTargetArgs struct {
+		Name   string
+		Bucket string
+		Prefix string
+	}
+
+	replica := func(args replicaTargetArgs) *S3Target {
+		return &S3Target{
+			TargetMeta: TargetMeta{
+				TargetName:     args.Name,
+				TargetRole:     sharedConstants.StorageRoleReplica,
+				TargetProvider: StorageProviderS3,
+				TargetPrefix:   args.Prefix,
+			},
+			Bucket:          args.Bucket,
+			Region:          "us-east-1",
+			AccessKeyID:     "access",
+			SecretAccessKey: "secret",
+		}
+	}
+
+	type s3TargetArgs struct {
+		Name     string
+		Role     sharedConstants.StorageRole
+		Bucket   string
+		Region   string
+		Endpoint string
+		Prefix   string
+	}
+
+	s3Target := func(args s3TargetArgs) *S3Target {
+		return &S3Target{
+			TargetMeta: TargetMeta{
+				TargetName:     args.Name,
+				TargetRole:     args.Role,
+				TargetProvider: StorageProviderS3,
+				TargetPrefix:   args.Prefix,
+			},
+			Bucket:          args.Bucket,
+			Region:          args.Region,
+			EndpointURL:     args.Endpoint,
+			AccessKeyID:     "access",
+			SecretAccessKey: "secret",
+		}
+	}
+	gcsReplica := &GCSTarget{
+		TargetMeta: TargetMeta{
+			TargetName:     "gcs-replica",
+			TargetRole:     sharedConstants.StorageRoleReplica,
+			TargetProvider: StorageProviderGCS,
+		},
+		Bucket:         "backups",
+		CredentialsADC: true,
 	}
 
 	tests := []struct {
@@ -363,20 +513,286 @@ func TestValidateTargets(t *testing.T) {
 		wantReplicas int
 		wantErr      bool
 	}{
-		{name: "one primary", targets: []StorageTarget{primary}},
-		{name: "one replica", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
-		{name: "two replicas", targets: []StorageTarget{primary, {Name: "replica-a", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}, {Name: "replica-b", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b2", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 2},
-		{name: "same destination as primary", targets: []StorageTarget{primary, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "backups", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "same normalized destination", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "backups", Region: "us-east-1", Endpoint: "https://s3.example/", Prefix: "/prod/app/", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "backups", Region: "r", Endpoint: "https://s3.example", Prefix: "prod/app", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "same bucket different prefix", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "backups", Region: "us-east-1", Prefix: "prod-a", AccessKeyID: "access", SecretAccessKey: "secret"}, {Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "backups", Region: "r", Prefix: "prod-b", AccessKeyID: "a", SecretAccessKey: "s"}}, wantReplicas: 1},
-		{name: "duplicate name", targets: []StorageTarget{primary, primary}, wantErr: true},
-		{name: "no primary", targets: []StorageTarget{{Name: "replica", Role: sharedConstants.StorageRoleReplica, Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "multiple primaries", targets: []StorageTarget{primary, primary}, wantErr: true},
-		{name: "invalid role", targets: []StorageTarget{{Name: "other", Role: "other", Provider: StorageProviderS3, Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "unsupported provider", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: "gcs", Bucket: "b", Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "missing bucket", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Region: "r", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "invalid endpoint", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "b", Region: "r", Endpoint: "http://", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
-		{name: "prefix escapes namespace", targets: []StorageTarget{{Name: "primary", Role: sharedConstants.StorageRolePrimary, Provider: StorageProviderS3, Bucket: "b", Region: "r", Prefix: "prod/../other", AccessKeyID: "a", SecretAccessKey: "s"}}, wantErr: true},
+		{
+			name: "one primary",
+			targets: []StorageTarget{
+				primary,
+			},
+		},
+		{
+			name: "one replica",
+			targets: []StorageTarget{
+				primary,
+				replica(replicaTargetArgs{
+					Name:   "replica",
+					Bucket: "b",
+					Prefix: "",
+				}),
+			},
+			wantReplicas: 1,
+		},
+		{
+			name: "two replicas",
+			targets: []StorageTarget{
+				primary,
+				replica(replicaTargetArgs{
+					Name:   "replica-a",
+					Bucket: "b",
+					Prefix: "",
+				}),
+				replica(replicaTargetArgs{
+					Name:   "replica-b",
+					Bucket: "b2",
+					Prefix: "",
+				}),
+			},
+			wantReplicas: 2,
+		},
+		{
+			name: "gcs replica shares primary bucket",
+			targets: []StorageTarget{
+				primary,
+				gcsReplica,
+			},
+			wantReplicas: 1,
+		},
+		{
+			name: "same destination as primary",
+			targets: []StorageTarget{
+				primary,
+				replica(replicaTargetArgs{
+					Name:   "replica",
+					Bucket: "backups",
+					Prefix: "",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "same normalized destination",
+			targets: []StorageTarget{
+				s3Target(s3TargetArgs{
+					Name:     "primary",
+					Role:     sharedConstants.StorageRolePrimary,
+					Bucket:   "backups",
+					Region:   "us-east-1",
+					Endpoint: "https://s3.example/",
+					Prefix:   "/prod/app/",
+				}),
+				s3Target(s3TargetArgs{
+					Name:     "replica",
+					Role:     sharedConstants.StorageRoleReplica,
+					Bucket:   "backups",
+					Region:   "r",
+					Endpoint: "https://s3.example",
+					Prefix:   "prod/app",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "same bucket different prefix",
+			targets: []StorageTarget{
+				s3Target(s3TargetArgs{
+					Name:     "primary",
+					Role:     sharedConstants.StorageRolePrimary,
+					Bucket:   "backups",
+					Region:   "us-east-1",
+					Endpoint: "",
+					Prefix:   "prod-a",
+				}),
+				replica(replicaTargetArgs{
+					Name:   "replica",
+					Bucket: "backups",
+					Prefix: "prod-b",
+				}),
+			},
+			wantReplicas: 1,
+		},
+		{
+			name: "duplicate name",
+			targets: []StorageTarget{
+				primary,
+				primary,
+			},
+			wantErr: true,
+		},
+		{
+			name: "two primaries",
+			targets: []StorageTarget{
+				s3Target(s3TargetArgs{
+					Name:     "primary-a",
+					Role:     sharedConstants.StorageRolePrimary,
+					Bucket:   "backups-a",
+					Region:   "us-east-1",
+					Endpoint: "",
+					Prefix:   "",
+				}),
+				s3Target(s3TargetArgs{
+					Name:     "primary-b",
+					Role:     sharedConstants.StorageRolePrimary,
+					Bucket:   "backups-b",
+					Region:   "us-east-1",
+					Endpoint: "",
+					Prefix:   "",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "no primary",
+			targets: []StorageTarget{
+				replica(replicaTargetArgs{
+					Name:   "replica",
+					Bucket: "b",
+					Prefix: "",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid role",
+			targets: []StorageTarget{
+				s3Target(s3TargetArgs{
+					Name:     "other",
+					Role:     "other",
+					Bucket:   "b",
+					Region:   "r",
+					Endpoint: "",
+					Prefix:   "",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "unsupported provider",
+			targets: []StorageTarget{
+				&S3Target{
+					TargetMeta: TargetMeta{
+						TargetName:     "primary",
+						TargetRole:     sharedConstants.StorageRolePrimary,
+						TargetProvider: "other",
+					},
+					Bucket: "b",
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "missing bucket",
+			targets: []StorageTarget{
+				s3Target(s3TargetArgs{
+					Name:     "primary",
+					Role:     sharedConstants.StorageRolePrimary,
+					Bucket:   "",
+					Region:   "r",
+					Endpoint: "",
+					Prefix:   "",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid endpoint",
+			targets: []StorageTarget{
+				s3Target(s3TargetArgs{
+					Name:     "primary",
+					Role:     sharedConstants.StorageRolePrimary,
+					Bucket:   "b",
+					Region:   "r",
+					Endpoint: "http://",
+					Prefix:   "",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "prefix escapes namespace",
+			targets: []StorageTarget{
+				s3Target(s3TargetArgs{
+					Name:     "primary",
+					Role:     sharedConstants.StorageRolePrimary,
+					Bucket:   "b",
+					Region:   "r",
+					Endpoint: "",
+					Prefix:   "prod/../other",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "gcs missing credentials",
+			targets: []StorageTarget{
+				&GCSTarget{
+					TargetMeta: TargetMeta{
+						TargetName:     "gcs",
+						TargetRole:     sharedConstants.StorageRolePrimary,
+						TargetProvider: StorageProviderGCS,
+					},
+					Bucket: "b",
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "gcs with adc",
+			targets: []StorageTarget{
+				&GCSTarget{
+					TargetMeta: TargetMeta{
+						TargetName:     "gcs",
+						TargetRole:     sharedConstants.StorageRolePrimary,
+						TargetProvider: StorageProviderGCS,
+					},
+					Bucket:         "b",
+					CredentialsADC: true,
+				},
+			},
+		},
+		{
+			name: "gcs with inline credentials",
+			targets: []StorageTarget{
+				&GCSTarget{
+					TargetMeta: TargetMeta{
+						TargetName:     "gcs",
+						TargetRole:     sharedConstants.StorageRolePrimary,
+						TargetProvider: StorageProviderGCS,
+					},
+					Bucket:          "b",
+					CredentialsJSON: `{"type":"service_account","project_id":"project","client_email":"backup@project.iam.gserviceaccount.com","private_key":"key"}`,
+				},
+			},
+		},
+		{
+			name: "gcs with two credential modes",
+			targets: []StorageTarget{
+				&GCSTarget{
+					TargetMeta: TargetMeta{
+						TargetName:     "gcs",
+						TargetRole:     sharedConstants.StorageRolePrimary,
+						TargetProvider: StorageProviderGCS,
+					},
+					Bucket:          "b",
+					CredentialsADC:  true,
+					CredentialsJSON: `{"type":"service_account","project_id":"project","client_email":"backup@project.iam.gserviceaccount.com","private_key":"key"}`,
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "gcs with incomplete inline credentials",
+			targets: []StorageTarget{
+				&GCSTarget{
+					TargetMeta: TargetMeta{
+						TargetName:     "gcs",
+						TargetRole:     sharedConstants.StorageRolePrimary,
+						TargetProvider: StorageProviderGCS,
+					},
+					Bucket:          "b",
+					CredentialsJSON: `{"type":"service_account","project_id":"project"}`,
+				},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, test := range tests {
@@ -417,6 +833,89 @@ func TestValidatePrefix(t *testing.T) {
 			}
 			if !test.wantErr && err != nil {
 				t.Fatalf("validatePrefix() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateCredentialsFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission checks are not enforced on Windows")
+	}
+
+	const validDocument = `{"type":"service_account","project_id":"project","client_email":"backup@project.iam.gserviceaccount.com","private_key":"key"}`
+
+	tests := []struct {
+		name       string
+		mode       os.FileMode
+		document   string
+		wantWarn   bool
+		wantErr    bool
+		wantNoFile bool
+	}{
+		{
+			name:     "owner only",
+			mode:     0o600,
+			document: validDocument,
+		},
+		{
+			name:     "owner read only",
+			mode:     0o400,
+			document: validDocument,
+		},
+		{
+			name:     "group and other readable",
+			mode:     0o644,
+			document: validDocument,
+			wantWarn: true,
+		},
+		{
+			name:     "group writable",
+			mode:     0o620,
+			document: validDocument,
+			wantErr:  true,
+		},
+		{
+			name:     "invalid JSON",
+			mode:     0o600,
+			document: `{`,
+			wantErr:  true,
+		},
+		{
+			name:       "missing file",
+			mode:       0o600,
+			wantErr:    true,
+			wantNoFile: true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "credentials.json")
+			if !test.wantNoFile {
+				if err := os.WriteFile(path, []byte(test.document), test.mode); err != nil {
+					t.Fatalf("write credentials file: %v", err)
+				}
+				if err := os.Chmod(path, test.mode); err != nil {
+					t.Fatalf("set credentials mode: %v", err)
+				}
+			}
+
+			warnings, err := validateCredentialsFile(path)
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("validateCredentialsFile() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("validateCredentialsFile() error = %v", err)
+			}
+			if test.wantWarn && len(warnings) == 0 {
+				t.Fatal("validateCredentialsFile() warnings = nil, want a warning")
+			}
+			if !test.wantWarn && len(warnings) != 0 {
+				t.Fatalf("validateCredentialsFile() warnings = %v, want none", warnings)
 			}
 		})
 	}
@@ -748,10 +1247,10 @@ func TestBuildConfigNormalizesPrefixes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildConfig() error = %v", err)
 			}
-			if cfg.Primary.Prefix != test.wantPrimary {
-				t.Fatalf("primary prefix = %q, want %q", cfg.Primary.Prefix, test.wantPrimary)
+			if cfg.Primary.Prefix() != test.wantPrimary {
+				t.Fatalf("primary prefix = %q, want %q", cfg.Primary.Prefix(), test.wantPrimary)
 			}
-			if len(cfg.Replicas) != 1 || cfg.Replicas[0].Prefix != test.wantReplica {
+			if len(cfg.Replicas) != 1 || cfg.Replicas[0].Prefix() != test.wantReplica {
 				t.Fatalf("replicas = %+v, want prefix %q", cfg.Replicas, test.wantReplica)
 			}
 		})

@@ -2,11 +2,14 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +23,10 @@ import (
 const (
 	// StorageTargetsVersion is the supported STORAGE_TARGETS schema version.
 	StorageTargetsVersion = 1
+
+	// maxCredentialsSize bounds credential documents to avoid loading an
+	// unexpectedly large file or environment value.
+	maxCredentialsSize = 1 << 20
 )
 
 // StorageProvider identifies a supported object storage provider.
@@ -28,31 +35,259 @@ type StorageProvider string
 const (
 	// StorageProviderS3 identifies an S3-compatible target.
 	StorageProviderS3 StorageProvider = "s3"
+
+	// StorageProviderGCS identifies a Google Cloud Storage target.
+	StorageProviderGCS StorageProvider = "gcs"
 )
 
 // AllStorageProviders lists every supported storage provider.
 var AllStorageProviders = []StorageProvider{
 	StorageProviderS3,
+	StorageProviderGCS,
 }
 
-// StorageTarget describes one S3-compatible destination.
-type StorageTarget struct {
-	Name            string                      `json:"name"`
-	Role            sharedConstants.StorageRole `json:"role"`
-	Provider        StorageProvider             `json:"provider"`
-	Bucket          string                      `json:"bucket"`
-	Region          string                      `json:"region"`
-	Endpoint        string                      `json:"endpoint"`
-	Prefix          string                      `json:"prefix"`
-	ForcePathStyle  bool                        `json:"force_path_style"`
-	AccessKeyID     string                      `json:"access_key_id"`
-	SecretAccessKey string                      `json:"secret_access_key"`
+// StorageTarget describes one storage destination.
+type StorageTarget interface {
+	// Name identifies the target in diagnostics.
+	Name() string
+
+	// Role reports whether the target is the primary or a replica.
+	Role() sharedConstants.StorageRole
+
+	// Provider reports the target's storage provider.
+	Provider() StorageProvider
+
+	// Prefix is the normalized object key prefix.
+	Prefix() string
+
+	// Endpoint returns the configured endpoint override.
+	Endpoint() string
+
+	// Location returns the normalized effective destination used to detect
+	// duplicate targets.
+	Location() string
+
+	// Validate checks the target's provider-specific configuration.
+	Validate() error
+}
+
+// TargetMeta holds fields common to every storage target.
+type TargetMeta struct {
+	TargetName     string                      `json:"name"`
+	TargetRole     sharedConstants.StorageRole `json:"role"`
+	TargetProvider StorageProvider             `json:"provider"`
+	TargetPrefix   string                      `json:"prefix"`
+}
+
+// Name returns the target name.
+func (meta TargetMeta) Name() string { return meta.TargetName }
+
+// Role returns the target role.
+func (meta TargetMeta) Role() sharedConstants.StorageRole { return meta.TargetRole }
+
+// Provider returns the target provider.
+func (meta TargetMeta) Provider() StorageProvider { return meta.TargetProvider }
+
+// Prefix returns the target prefix.
+func (meta TargetMeta) Prefix() string { return meta.TargetPrefix }
+
+// setPrefix stores the normalized prefix.
+func (meta *TargetMeta) setPrefix(prefix string) { meta.TargetPrefix = prefix }
+
+// S3Target describes an S3-compatible destination.
+type S3Target struct {
+	TargetMeta
+	Bucket          string `json:"bucket"`
+	Region          string `json:"region"`
+	EndpointURL     string `json:"endpoint"`
+	ForcePathStyle  bool   `json:"force_path_style"`
+	AccessKeyID     string `json:"access_key_id"`
+	SecretAccessKey string `json:"secret_access_key"`
+}
+
+// Endpoint returns the S3 endpoint override.
+func (target *S3Target) Endpoint() string { return target.EndpointURL }
+
+// Location returns the normalized effective S3 destination.
+func (target *S3Target) Location() string {
+	return storageLocation(target.Provider(), target.EndpointURL, target.Bucket, target.Prefix())
+}
+
+// Validate checks the S3 target configuration.
+func (target *S3Target) Validate() error {
+	if err := validateTargetMeta(target.TargetMeta); err != nil {
+		return err
+	}
+	name := target.Name()
+	if strings.TrimSpace(target.Bucket) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q bucket is required", name)
+	}
+	if strings.TrimSpace(target.Region) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q region is required", name)
+	}
+	if strings.TrimSpace(target.AccessKeyID) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q access_key_id is required", name)
+	}
+	if strings.TrimSpace(target.SecretAccessKey) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q secret_access_key is required", name)
+	}
+	if err := endpoint.Validate(target.EndpointURL); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q endpoint %w", name, err)
+	}
+
+	return nil
+}
+
+// GCSTarget describes a Google Cloud Storage destination.
+type GCSTarget struct {
+	TargetMeta
+	Bucket          string `json:"bucket"`
+	EndpointURL     string `json:"endpoint"`
+	CredentialsFile string `json:"credentials_file"`
+	CredentialsJSON string `json:"credentials_json"`
+	CredentialsADC  bool   `json:"credentials_adc"`
+
+	warnings []string
+}
+
+// Endpoint returns the GCS endpoint override.
+func (target *GCSTarget) Endpoint() string { return target.EndpointURL }
+
+// Location returns the normalized effective GCS destination.
+func (target *GCSTarget) Location() string {
+	return storageLocation(target.Provider(), target.EndpointURL, target.Bucket, target.Prefix())
+}
+
+// Validate checks the GCS target configuration.
+func (target *GCSTarget) Validate() error {
+	target.warnings = nil
+	if err := validateTargetMeta(target.TargetMeta); err != nil {
+		return err
+	}
+	name := target.Name()
+	if strings.TrimSpace(target.Bucket) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target %q bucket is required", name)
+	}
+	if err := endpoint.Validate(target.EndpointURL); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q endpoint %w", name, err)
+	}
+
+	modes := 0
+	if strings.TrimSpace(target.CredentialsFile) != "" {
+		modes++
+	}
+	if strings.TrimSpace(target.CredentialsJSON) != "" {
+		modes++
+	}
+	if target.CredentialsADC {
+		modes++
+	}
+	if modes != 1 {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q must set exactly one of credentials_file, credentials_json, or credentials_adc",
+			name,
+		)
+	}
+
+	if target.CredentialsADC {
+		if strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS")) != "" {
+			target.warnings = append(target.warnings,
+				"credentials_adc is enabled and GOOGLE_APPLICATION_CREDENTIALS is set; ADC will use that file instead of the metadata server",
+			)
+		}
+		return nil
+	}
+	if target.CredentialsFile != "" {
+		warnings, err := validateCredentialsFile(target.CredentialsFile)
+		if err != nil {
+			return fmt.Errorf("STORAGE_TARGETS target %q credentials_file %w", name, err)
+		}
+		target.warnings = append(target.warnings, warnings...)
+		return nil
+	}
+
+	if err := validateServiceAccountJSON([]byte(target.CredentialsJSON)); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q credentials_json %w", name, err)
+	}
+
+	return nil
+}
+
+// warnings returns non-fatal target warnings discovered during validation.
+func (target *GCSTarget) warningsList() []string {
+	return slices.Clone(target.warnings)
 }
 
 // StorageTargets is the versioned storage configuration.
 type StorageTargets struct {
 	Version int             `json:"version"`
 	Targets []StorageTarget `json:"targets"`
+}
+
+// UnmarshalJSON decodes the versioned target list with provider-specific
+// concrete types, rejecting unknown fields and cross-provider fields.
+func (targets *StorageTargets) UnmarshalJSON(data []byte) error {
+	type envelope struct {
+		Version int               `json:"version"`
+		Targets []json.RawMessage `json:"targets"`
+	}
+
+	var decoded envelope
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&decoded); err != nil {
+		return err
+	}
+	if err := requireJSONEOF(decoder); err != nil {
+		return err
+	}
+
+	parsed := make([]StorageTarget, 0, len(decoded.Targets))
+	for index, raw := range decoded.Targets {
+		var header struct {
+			Provider StorageProvider `json:"provider"`
+		}
+		if err := json.Unmarshal(raw, &header); err != nil {
+			return fmt.Errorf("target %d: %w", index+1, err)
+		}
+
+		var target StorageTarget
+		switch header.Provider {
+		case StorageProviderS3:
+			target = &S3Target{}
+		case StorageProviderGCS:
+			target = &GCSTarget{}
+		default:
+			return fmt.Errorf("target %d has unsupported provider %q", index+1, header.Provider)
+		}
+
+		targetDecoder := json.NewDecoder(bytes.NewReader(raw))
+		targetDecoder.DisallowUnknownFields()
+		if err := targetDecoder.Decode(target); err != nil {
+			return fmt.Errorf("target %d: %w", index+1, err)
+		}
+		if err := requireJSONEOF(targetDecoder); err != nil {
+			return fmt.Errorf("target %d: %w", index+1, err)
+		}
+		parsed = append(parsed, target)
+	}
+
+	targets.Version = decoded.Version
+	targets.Targets = parsed
+	return nil
+}
+
+// requireJSONEOF rejects trailing JSON values after a decoded document.
+func requireJSONEOF(decoder *json.Decoder) error {
+	var extra any
+	err := decoder.Decode(&extra)
+	if err == io.EOF {
+		return nil
+	}
+	if err == nil {
+		return fmt.Errorf("unexpected trailing JSON value")
+	}
+	return err
 }
 
 // Config is the validated process configuration.
@@ -254,6 +489,12 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateGCSEmulatorEnvironment(validateGCSEmulatorEnvironmentArgs{
+		Environment: environment,
+		Targets:     targets,
+	}); err != nil {
+		return nil, err
+	}
 	if err := validateTargetTransports(validateTargetTransportsArgs{
 		Targets:       targets,
 		AllowInsecure: raw.AllowInsecureTransport,
@@ -276,8 +517,10 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 
 	var recipients []string
 	var warnings []string
+	warnings = append(warnings, selection.Warnings...)
 	if requirements.Recipients {
-		recipients, warnings, err = selectRecipients(selectRecipientsArgs{
+		var recipientWarnings []string
+		recipients, recipientWarnings, err = selectRecipients(selectRecipientsArgs{
 			Algorithm:         encryption,
 			MLKEM768X25519Raw: raw.MLKEM768X25519Recipients,
 			X25519Raw:         raw.X25519Recipients,
@@ -285,6 +528,7 @@ func buildConfig(args buildConfigArgs) (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
+		warnings = append(warnings, recipientWarnings...)
 	}
 
 	identityFile, err := selectIdentityFile(selectIdentityFileArgs{
@@ -522,7 +766,7 @@ func normalizedDatabaseTarget(raw string) (string, error) {
 func parseStorageTargets(raw string) (StorageTargets, error) {
 	var targets StorageTargets
 	if err := json.Unmarshal([]byte(raw), &targets); err != nil {
-		return StorageTargets{}, fmt.Errorf("STORAGE_TARGETS is not valid JSON")
+		return StorageTargets{}, fmt.Errorf("STORAGE_TARGETS is not valid: %w", err)
 	}
 	if targets.Version != StorageTargetsVersion {
 		return StorageTargets{}, fmt.Errorf(
@@ -544,6 +788,37 @@ type TargetSelection struct {
 
 	// Replicas receive copies of committed runs.
 	Replicas []StorageTarget
+
+	// Warnings contains non-fatal target validation warnings.
+	Warnings []string
+}
+
+// validateGCSEmulatorEnvironmentArgs holds the inputs for
+// validateGCSEmulatorEnvironment.
+type validateGCSEmulatorEnvironmentArgs struct {
+	Environment sharedConstants.Environment
+	Targets     StorageTargets
+}
+
+// validateGCSEmulatorEnvironment rejects the GCS emulator override outside the
+// test environment so a production target cannot be redirected silently.
+func validateGCSEmulatorEnvironment(args validateGCSEmulatorEnvironmentArgs) error {
+	if args.Environment == sharedConstants.EnvironmentTest {
+		return nil
+	}
+	if strings.TrimSpace(os.Getenv("STORAGE_EMULATOR_HOST")) == "" {
+		return nil
+	}
+
+	for _, target := range args.Targets.Targets {
+		if target.Provider() == StorageProviderGCS {
+			return fmt.Errorf(
+				"STORAGE_EMULATOR_HOST is only supported for GCS targets when ENVIRONMENT=test",
+			)
+		}
+	}
+
+	return nil
 }
 
 // validateTargetTransportsArgs holds the inputs for validateTargetTransports.
@@ -557,10 +832,10 @@ type validateTargetTransportsArgs struct {
 func validateTargetTransports(args validateTargetTransportsArgs) error {
 	for _, target := range args.Targets.Targets {
 		if err := endpoint.RequireSecure(endpoint.RequireSecureArgs{
-			Raw:           target.Endpoint,
+			Raw:           target.Endpoint(),
 			AllowInsecure: args.AllowInsecure,
 		}); err != nil {
-			return fmt.Errorf("STORAGE_TARGETS target %q endpoint %w", target.Name, err)
+			return fmt.Errorf("STORAGE_TARGETS target %q endpoint %w", target.Name(), err)
 		}
 	}
 
@@ -574,53 +849,77 @@ func validateTargets(targets StorageTargets) (TargetSelection, error) {
 	locations := make(map[string]string, len(targets.Targets))
 	var selection TargetSelection
 
-	for index := range targets.Targets {
-		target := &targets.Targets[index]
-
-		if err := validateTarget(*target); err != nil {
+	for _, target := range targets.Targets {
+		if err := target.Validate(); err != nil {
 			return TargetSelection{}, err
 		}
-		target.Prefix = normalizePrefix(target.Prefix)
-		if _, exists := names[target.Name]; exists {
-			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS contains duplicate target name %q", target.Name)
+		if setter, ok := target.(interface{ setPrefix(string) }); ok {
+			setter.setPrefix(normalizePrefix(target.Prefix()))
 		}
-		names[target.Name] = struct{}{}
+		if warnings, ok := target.(interface{ warningsList() []string }); ok {
+			selection.Warnings = append(selection.Warnings, warnings.warningsList()...)
+		}
 
-		location := storageLocation(*target)
+		name := target.Name()
+		if _, exists := names[name]; exists {
+			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS contains duplicate target name %q", name)
+		}
+		names[name] = struct{}{}
+
+		location := target.Location()
 		if other, exists := locations[location]; exists {
 			return TargetSelection{}, fmt.Errorf(
 				"STORAGE_TARGETS targets %q and %q resolve to the same storage location",
 				other,
-				target.Name,
+				name,
 			)
 		}
-		locations[location] = target.Name
+		locations[location] = name
 
-		switch target.Role {
+		switch target.Role() {
 		case sharedConstants.StorageRolePrimary:
-			if selection.Primary.Name != "" {
+			if selection.Primary != nil {
 				return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
 			}
-			selection.Primary = *target
+			selection.Primary = target
 		case sharedConstants.StorageRoleReplica:
-			selection.Replicas = append(selection.Replicas, *target)
+			selection.Replicas = append(selection.Replicas, target)
 		default:
-			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS target %q has invalid role %q", target.Name, target.Role)
+			return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS target %q has invalid role %q", name, target.Role())
 		}
 	}
 
-	if selection.Primary.Name == "" {
+	if selection.Primary == nil {
 		return TargetSelection{}, fmt.Errorf("STORAGE_TARGETS must contain exactly one primary target")
 	}
 
 	return selection, nil
 }
 
+// validateTargetMeta checks fields shared by every target.
+func validateTargetMeta(meta TargetMeta) error {
+	if strings.TrimSpace(meta.TargetName) == "" {
+		return fmt.Errorf("STORAGE_TARGETS target name is required")
+	}
+	if !slices.Contains(AllStorageProviders, meta.TargetProvider) {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q has unsupported provider %q",
+			meta.TargetName,
+			meta.TargetProvider,
+		)
+	}
+	if err := validatePrefix(meta.TargetPrefix); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q prefix %w", meta.TargetName, err)
+	}
+
+	return nil
+}
+
 // storageLocation returns the normalized effective destination of a target.
-func storageLocation(target StorageTarget) string {
-	endpointValue := strings.TrimRight(strings.ToLower(strings.TrimSpace(target.Endpoint)), "/")
-	bucket := strings.TrimSpace(target.Bucket)
-	prefix := strings.Trim(strings.TrimSpace(target.Prefix), "/")
+func storageLocation(provider StorageProvider, endpointValue, bucket, prefix string) string {
+	endpointValue = strings.TrimRight(strings.ToLower(strings.TrimSpace(endpointValue)), "/")
+	bucket = strings.TrimSpace(bucket)
+	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
 	if prefix == "." {
 		prefix = ""
 	} else if prefix != "" {
@@ -628,38 +927,84 @@ func storageLocation(target StorageTarget) string {
 	}
 
 	return strings.Join([]string{
-		string(target.Provider),
+		string(provider),
 		endpointValue,
 		bucket,
 		prefix,
 	}, "\x00")
 }
 
-// validateTarget checks one target's required fields and provider.
-func validateTarget(target StorageTarget) error {
-	if strings.TrimSpace(target.Name) == "" {
-		return fmt.Errorf("STORAGE_TARGETS target name is required")
+// validateCredentialsFile checks the permissions and content of a service
+// account JSON file without exposing its path or contents.
+func validateCredentialsFile(path string) ([]string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("must reference an accessible file")
 	}
-	if !slices.Contains(AllStorageProviders, target.Provider) {
-		return fmt.Errorf("STORAGE_TARGETS target %q has unsupported provider %q", target.Name, target.Provider)
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("must reference a regular file")
 	}
-	if strings.TrimSpace(target.Bucket) == "" {
-		return fmt.Errorf("STORAGE_TARGETS target %q bucket is required", target.Name)
+	if info.Size() > maxCredentialsSize {
+		return nil, fmt.Errorf("must not exceed %d bytes", maxCredentialsSize)
 	}
-	if strings.TrimSpace(target.Region) == "" {
-		return fmt.Errorf("STORAGE_TARGETS target %q region is required", target.Name)
+
+	var warnings []string
+	if runtime.GOOS != "windows" {
+		permissions := info.Mode().Perm()
+		if permissions&0o400 == 0 {
+			return nil, fmt.Errorf("must be readable by the owner")
+		}
+		if permissions&0o022 != 0 {
+			return nil, fmt.Errorf("must not be writable by group or others")
+		}
+		if permissions&0o044 != 0 {
+			warnings = append(warnings,
+				"credentials_file is readable by group or others; use mode 0600 or a secret mount with restrictive permissions",
+			)
+		}
 	}
-	if strings.TrimSpace(target.AccessKeyID) == "" {
-		return fmt.Errorf("STORAGE_TARGETS target %q access_key_id is required", target.Name)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("must reference a readable file")
 	}
-	if strings.TrimSpace(target.SecretAccessKey) == "" {
-		return fmt.Errorf("STORAGE_TARGETS target %q secret_access_key is required", target.Name)
+	if len(data) > maxCredentialsSize {
+		return nil, fmt.Errorf("must not exceed %d bytes", maxCredentialsSize)
 	}
-	if err := endpoint.Validate(target.Endpoint); err != nil {
-		return fmt.Errorf("STORAGE_TARGETS target %q endpoint %w", target.Name, err)
+	if err := validateServiceAccountJSON(data); err != nil {
+		return nil, err
 	}
-	if err := validatePrefix(target.Prefix); err != nil {
-		return fmt.Errorf("STORAGE_TARGETS target %q prefix %w", target.Name, err)
+
+	return warnings, nil
+}
+
+// validateServiceAccountJSON checks the minimum fields required to use a
+// Google service account without exposing the credential document.
+func validateServiceAccountJSON(data []byte) error {
+	if len(data) > maxCredentialsSize {
+		return fmt.Errorf("must not exceed %d bytes", maxCredentialsSize)
+	}
+
+	var document struct {
+		Type        string `json:"type"`
+		ProjectID   string `json:"project_id"`
+		ClientEmail string `json:"client_email"`
+		PrivateKey  string `json:"private_key"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("must be valid JSON")
+	}
+	if document.Type != "service_account" {
+		return fmt.Errorf("must be a service account JSON document")
+	}
+	if strings.TrimSpace(document.ProjectID) == "" {
+		return fmt.Errorf("must contain project_id")
+	}
+	if strings.TrimSpace(document.ClientEmail) == "" {
+		return fmt.Errorf("must contain client_email")
+	}
+	if strings.TrimSpace(document.PrivateKey) == "" {
+		return fmt.Errorf("must contain private_key")
 	}
 
 	return nil

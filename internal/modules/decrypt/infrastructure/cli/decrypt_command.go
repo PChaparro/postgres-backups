@@ -26,7 +26,7 @@ import (
 // Dependencies provides the concrete adapters used by the decrypt command.
 type Dependencies struct {
 	Version      string
-	NewStore     func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
+	NewStore     func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 	NewDecryptor func(sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Decryptor, error)
 }
 
@@ -177,7 +177,7 @@ func runDecrypt(args runDecryptArgs) error {
 		})
 	}
 
-	store, err := args.Dependencies.NewStore(cfg.Primary)
+	store, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -207,7 +207,7 @@ func runDecrypt(args runDecryptArgs) error {
 	startedAt := time.Now()
 	result, err := useCase.Execute(runContext, decryptDTO.DecryptBackupRequest{
 		RunID:          args.RunID,
-		Prefix:         cfg.Primary.Prefix,
+		Prefix:         cfg.Primary.Prefix(),
 		Algorithm:      cfg.Encryption,
 		IdentityFile:   cfg.IdentityFile,
 		ExpectedSHA256: trust.ExpectedSHA256,
@@ -228,7 +228,7 @@ func runDecrypt(args runDecryptArgs) error {
 	logger.Info(
 		"backup decrypted",
 		zap.String("command", "decrypt"),
-		zap.String("target", cfg.Primary.Name),
+		zap.String("target", cfg.Primary.Name()),
 		zap.String("outcome", "decrypted"),
 		zap.String("run_id", result.RunID),
 		zap.String("manifest_sha256", result.ManifestSHA256),

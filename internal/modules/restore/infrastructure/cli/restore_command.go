@@ -25,7 +25,7 @@ const maxRestoreJobs = 64
 // Dependencies provides the concrete adapters used by the restore command.
 type Dependencies struct {
 	Version      string
-	NewStore     func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
+	NewStore     func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 	NewDecryptor func(sharedConstants.EncryptionAlgorithm) (sharedDefinitions.Decryptor, error)
 	NewRestorer  func() sharedDefinitions.Restorer
 }
@@ -160,7 +160,7 @@ func runRestore(args runRestoreArgs) error {
 		})
 	}
 
-	store, err := args.Dependencies.NewStore(cfg.Primary)
+	store, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -186,7 +186,7 @@ func runRestore(args runRestoreArgs) error {
 	startedAt := time.Now()
 	result, err := useCase.Execute(runContext, restoreDTO.RestoreBackupRequest{
 		RunID:          args.RunID,
-		Prefix:         cfg.Primary.Prefix,
+		Prefix:         cfg.Primary.Prefix(),
 		Algorithm:      cfg.Encryption,
 		IdentityFile:   cfg.IdentityFile,
 		ExpectedSHA256: trust.ExpectedSHA256,
@@ -201,7 +201,7 @@ func runRestore(args runRestoreArgs) error {
 	logger.Info(
 		"backup restored",
 		zap.String("command", "restore"),
-		zap.String("target", cfg.Primary.Name),
+		zap.String("target", cfg.Primary.Name()),
 		zap.String("outcome", "restored"),
 		zap.String("run_id", result.RunID),
 		zap.String("manifest_sha256", result.ManifestSHA256),

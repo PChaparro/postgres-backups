@@ -131,21 +131,22 @@ func retentionTargets(args retentionTargetsArgs) []retentionUseCases.Target {
 
 // buildRetentionTargetsArgs holds the inputs for buildRetentionTargets.
 type buildRetentionTargetsArgs struct {
+	Context  context.Context
 	Targets  []config.StorageTarget
-	NewStore func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
+	NewStore func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 }
 
 // buildRetentionTargets creates stores for every configured replica.
 func buildRetentionTargets(args buildRetentionTargetsArgs) ([]retentionUseCases.Target, error) {
 	targets := make([]retentionUseCases.Target, 0, len(args.Targets))
 	for _, target := range args.Targets {
-		store, err := args.NewStore(target)
+		store, err := args.NewStore(args.Context, target)
 		if err != nil {
 			return nil, err
 		}
 		targets = append(targets, retentionUseCases.Target{
-			Name:   target.Name,
-			Prefix: target.Prefix,
+			Name:   target.Name(),
+			Prefix: target.Prefix(),
 			Store:  store,
 		})
 	}
