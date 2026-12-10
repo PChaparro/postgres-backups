@@ -16,23 +16,38 @@ import (
 	"github.com/PChaparro/postgres-backups/tests/e2e/harness"
 )
 
+type objectBucket interface {
+	PutObject(context.Context, harness.PutObjectArgs) error
+	GetObject(context.Context, harness.GetObjectArgs) ([]byte, error)
+	StatObject(context.Context, harness.StatObjectArgs) (int64, error)
+	DeleteObject(context.Context, harness.DeleteObjectArgs) error
+	CorruptObject(context.Context, harness.ObjectArgs) error
+	TruncateObject(context.Context, harness.ObjectArgs) error
+	ObjectExists(context.Context, harness.ObjectArgs) (bool, error)
+}
+
 type backupFixture struct {
-	Source           *harness.Database
-	BucketName       string
-	Bucket           *harness.Bucket
-	ReplicaBuckets   []*harness.Bucket
-	Identity         *harness.Identity
-	RunID            string
-	ManifestSHA      string
-	Manifest         domainManifest.Manifest
-	Keys             domainManifest.ObjectKeys
-	WorkDir          string
-	Environment      map[string]string
-	ValidTargetsJSON string
-	Result           *harness.CLIResult
+	Source             *harness.Database
+	Provider           config.StorageProvider
+	ReplicaProvider    config.StorageProvider
+	BucketName         string
+	Bucket             objectBucket
+	ReplicaBuckets     []objectBucket
+	ReplicaBucketNames []string
+	Identity           *harness.Identity
+	RunID              string
+	ManifestSHA        string
+	Manifest           domainManifest.Manifest
+	Keys               domainManifest.ObjectKeys
+	WorkDir            string
+	Environment        map[string]string
+	ValidTargetsJSON   string
+	Result             *harness.CLIResult
 }
 
 type backupFixtureArgs struct {
+	Provider        config.StorageProvider
+	ReplicaProvider config.StorageProvider
 	Algorithm       constants.EncryptionAlgorithm
 	IncludeGlobals  bool
 	Compression     constants.Compression
@@ -56,24 +71,32 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 		_ = testEnvironment.DropDatabase(cleanupCtx, harness.DropDatabaseArgs{Name: source.Name})
 	})
 
-	primaryBucketName, err := testEnvironment.Storage.CreateBucket(ctx)
-	harness.RequireNoError(t, err)
-	primaryBucket := testEnvironment.Storage.Bucket(primaryBucketName)
+	provider := args.Provider
+	if provider == "" {
+		provider = config.StorageProviderS3
+	}
+	replicaProvider := args.ReplicaProvider
+	if replicaProvider == "" {
+		replicaProvider = provider
+	}
+
+	primaryBucketName, primaryBucket := createFixtureBucket(t, ctx, provider)
 
 	targets := []config.StorageTarget{
-		testEnvironment.Storage.Target(harness.TargetArgs{
+		fixtureTarget(t, provider, harness.TargetArgs{
 			Name:     "primary",
 			Role:     constants.StorageRolePrimary,
 			Bucket:   primaryBucketName,
 			Endpoint: args.PrimaryEndpoint,
 		}),
 	}
-	replicaBuckets := make([]*harness.Bucket, 0, args.ReplicaCount)
+	replicaBuckets := make([]objectBucket, 0, args.ReplicaCount)
+	replicaBucketNames := make([]string, 0, args.ReplicaCount)
 	for index := 0; index < args.ReplicaCount; index++ {
-		replicaBucketName, err := testEnvironment.Storage.CreateBucket(ctx)
-		harness.RequireNoError(t, err)
-		replicaBuckets = append(replicaBuckets, testEnvironment.Storage.Bucket(replicaBucketName))
-		targets = append(targets, testEnvironment.Storage.Target(harness.TargetArgs{
+		replicaBucketName, replicaBucket := createFixtureBucket(t, ctx, replicaProvider)
+		replicaBuckets = append(replicaBuckets, replicaBucket)
+		replicaBucketNames = append(replicaBucketNames, replicaBucketName)
+		targets = append(targets, fixtureTarget(t, replicaProvider, harness.TargetArgs{
 			Name:   fmt.Sprintf("replica-%d", index+1),
 			Role:   constants.StorageRoleReplica,
 			Bucket: replicaBucketName,
@@ -87,7 +110,14 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 		if len(targets) < 2 {
 			t.Fatal("replica failure requires at least one replica target")
 		}
-		targets[len(targets)-1].Endpoint = "http://127.0.0.1:1"
+		switch replicaTarget := targets[len(targets)-1].(type) {
+		case *config.S3Target:
+			replicaTarget.EndpointURL = "http://127.0.0.1:1"
+		case *config.GCSTarget:
+			replicaTarget.EndpointURL = "http://127.0.0.1:1"
+		default:
+			t.Fatal("replica failure requires a supported replica target")
+		}
 	}
 	targetsJSON, err := testEnvironment.Storage.TargetsJSON(targets...)
 	harness.RequireNoError(t, err)
@@ -102,6 +132,10 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 
 	environment, err := identity.Env()
 	harness.RequireNoError(t, err)
+	maps.Copy(environment, providerEnvironment(provider))
+	if args.ReplicaCount > 0 {
+		maps.Copy(environment, providerEnvironment(replicaProvider))
+	}
 	environment["DATABASE_URL"] = source.URL
 	environment["STORAGE_TARGETS"] = targetsJSON
 	environment["INCLUDE_GLOBALS"] = fmt.Sprintf("%t", args.IncludeGlobals)
@@ -119,14 +153,17 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 
 	workDir := t.TempDir()
 	fixture := &backupFixture{
-		Source:           source,
-		BucketName:       primaryBucketName,
-		Bucket:           primaryBucket,
-		ReplicaBuckets:   replicaBuckets,
-		Identity:         identity,
-		WorkDir:          workDir,
-		Environment:      environment,
-		ValidTargetsJSON: validTargetsJSON,
+		Source:             source,
+		Provider:           provider,
+		ReplicaProvider:    replicaProvider,
+		BucketName:         primaryBucketName,
+		Bucket:             primaryBucket,
+		ReplicaBuckets:     replicaBuckets,
+		ReplicaBucketNames: replicaBucketNames,
+		Identity:           identity,
+		WorkDir:            workDir,
+		Environment:        environment,
+		ValidTargetsJSON:   validTargetsJSON,
 	}
 	if args.BeforeBackup != nil {
 		args.BeforeBackup(fixture)
@@ -156,6 +193,7 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 	}
 
 	read, err := testEnvironment.ReadManifest(ctx, harness.ReadManifestArgs{
+		Provider: provider,
 		Bucket:   primaryBucketName,
 		RunID:    runID,
 		Identity: identity,
@@ -390,4 +428,56 @@ func (f *backupFixture) Reconcile(ctx context.Context, args reconcileCommandArgs
 		panic(err)
 	}
 	return result
+}
+
+// createFixtureBucket creates one bucket on the requested provider.
+func createFixtureBucket(
+	t *testing.T,
+	ctx context.Context,
+	provider config.StorageProvider,
+) (string, objectBucket) {
+	t.Helper()
+
+	switch provider {
+	case config.StorageProviderS3:
+		name, err := testEnvironment.Storage.CreateBucket(ctx)
+		harness.RequireNoError(t, err)
+		return name, testEnvironment.Storage.Bucket(name)
+	case config.StorageProviderGCS:
+		name, err := testEnvironment.GCS.CreateBucket(ctx)
+		harness.RequireNoError(t, err)
+		return name, testEnvironment.GCS.Bucket(name)
+	default:
+		t.Fatalf("unsupported fixture provider %q", provider)
+		return "", nil
+	}
+}
+
+// fixtureTarget builds a target for the requested provider.
+func fixtureTarget(
+	t *testing.T,
+	provider config.StorageProvider,
+	args harness.TargetArgs,
+) config.StorageTarget {
+	t.Helper()
+
+	switch provider {
+	case config.StorageProviderS3:
+		return testEnvironment.Storage.Target(args)
+	case config.StorageProviderGCS:
+		return testEnvironment.GCS.Target(args)
+	default:
+		t.Fatalf("unsupported fixture provider %q", provider)
+		return nil
+	}
+}
+
+// providerEnvironment returns the environment needed by one provider.
+func providerEnvironment(provider config.StorageProvider) map[string]string {
+	switch provider {
+	case config.StorageProviderGCS:
+		return testEnvironment.GCS.Env()
+	default:
+		return nil
+	}
 }

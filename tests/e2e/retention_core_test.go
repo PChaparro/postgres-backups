@@ -170,6 +170,7 @@ func seedRetentionRun(t *testing.T, ctx context.Context, args seedRetentionRunAr
 	t.Helper()
 
 	primary, err := testEnvironment.SeedRun(ctx, harness.SeedRunArgs{
+		Provider:        args.Fixture.Provider,
 		Bucket:          args.Fixture.BucketName,
 		CreatedAt:       args.CreatedAt,
 		Identity:        args.Fixture.Identity,
@@ -180,9 +181,13 @@ func seedRetentionRun(t *testing.T, ctx context.Context, args seedRetentionRunAr
 	})
 	harness.RequireNoError(t, err)
 
-	for _, replica := range args.Fixture.ReplicaBuckets {
+	for index := range args.Fixture.ReplicaBuckets {
+		if index >= len(args.Fixture.ReplicaBucketNames) {
+			t.Fatal("replica bucket name is missing")
+		}
 		_, err := testEnvironment.SeedRun(ctx, harness.SeedRunArgs{
-			Bucket:          replica.Name,
+			Provider:        args.Fixture.ReplicaProvider,
+			Bucket:          args.Fixture.ReplicaBucketNames[index],
 			RunID:           primary.RunID,
 			CreatedAt:       args.CreatedAt,
 			Identity:        args.Fixture.Identity,

@@ -61,6 +61,7 @@ type Environment struct {
 	Source    *Postgres
 	Target    *Postgres
 	Storage   *Storage
+	GCS       *GCSStorage
 }
 
 // Start starts PostgreSQL, object storage, and the instrumented CLI.
@@ -141,6 +142,12 @@ func Start(ctx context.Context, args StartArgs) (*Environment, error) {
 		return nil, fmt.Errorf("start object storage: %w", err)
 	}
 
+	env.GCS, err = startGCSStorage(ctx)
+	if err != nil {
+		env.Close(ctx)
+		return nil, fmt.Errorf("start GCS storage: %w", err)
+	}
+
 	if err := env.ensureSourceRoles(ctx); err != nil {
 		env.Close(ctx)
 		return nil, fmt.Errorf("create source roles: %w", err)
@@ -156,6 +163,12 @@ func (e *Environment) Close(ctx context.Context) {
 	}
 	if e.Storage != nil && e.Storage.Container != nil {
 		_ = e.Storage.Container.Terminate(ctx)
+	}
+	if e.GCS != nil {
+		_ = e.GCS.Close()
+		if e.GCS.Container != nil {
+			_ = e.GCS.Container.Terminate(ctx)
+		}
 	}
 	if e.Target != nil && e.Target.Container != nil {
 		_ = e.Target.Container.Terminate(ctx)
@@ -178,11 +191,26 @@ type startPostgresArgs struct {
 // loopbackHostConfig publishes one container port only on the loopback
 // interface and lets the runtime choose the host port.
 func loopbackHostConfig(port string) func(*container.HostConfig) {
+	return loopbackHostConfigAt(loopbackHostConfigAtArgs{
+		Port:     port,
+		HostPort: "0",
+	})
+}
+
+// loopbackHostConfigAtArgs identifies the container and fixed host ports.
+type loopbackHostConfigAtArgs struct {
+	Port     string
+	HostPort string
+}
+
+// loopbackHostConfigAt publishes one container port on a fixed loopback host
+// port.
+func loopbackHostConfigAt(args loopbackHostConfigAtArgs) func(*container.HostConfig) {
 	return func(hostConfig *container.HostConfig) {
 		hostConfig.PortBindings = network.PortMap{
-			network.MustParsePort(port): []network.PortBinding{{
+			network.MustParsePort(args.Port): []network.PortBinding{{
 				HostIP:   netip.MustParseAddr("127.0.0.1"),
-				HostPort: "0",
+				HostPort: args.HostPort,
 			}},
 		}
 	}
