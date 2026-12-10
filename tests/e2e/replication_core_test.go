@@ -182,7 +182,7 @@ func TestReplicationCore(t *testing.T) {
 type replicaObjectsArgs struct {
 	Context context.Context
 	Fixture *backupFixture
-	Bucket  *harness.Bucket
+	Bucket  objectBucket
 }
 
 func requireReplicaObjects(t *testing.T, args replicaObjectsArgs) {

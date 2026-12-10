@@ -112,13 +112,14 @@ func runReconcile(args runReconcileArgs) error {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{Code: 1, Err: err})
 	}
 	replicas, err := buildReplicaTargets(buildReplicaTargetsArgs{
+		Context:  args.Command.Context(),
 		Targets:  targets,
 		NewStore: args.Dependencies.NewStore,
 	})
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{Code: 1, Err: err})
 	}
-	primaryStore, err := args.Dependencies.NewStore(cfg.Primary)
+	primaryStore, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -128,7 +129,7 @@ func runReconcile(args runReconcileArgs) error {
 
 	useCase := backupUseCases.NewReconcileUseCase(backupUseCases.NewReconcileUseCaseArgs{
 		Source:       primaryStore,
-		SourcePrefix: cfg.Primary.Prefix,
+		SourcePrefix: cfg.Primary.Prefix(),
 		Replicas:     replicas,
 	})
 
@@ -193,6 +194,7 @@ func runReconcile(args runReconcileArgs) error {
 
 	if !args.DryRun && cfg.Retention.Enabled {
 		retentionReplicas, err := buildRetentionTargets(buildRetentionTargetsArgs{
+			Context:  args.Command.Context(),
 			Targets:  cfg.Replicas,
 			NewStore: args.Dependencies.NewStore,
 		})
@@ -210,8 +212,8 @@ func runReconcile(args runReconcileArgs) error {
 				Command: "reconcile",
 				Policy:  cfg.Retention,
 				Primary: retentionUseCases.Target{
-					Name:   cfg.Primary.Name,
-					Prefix: cfg.Primary.Prefix,
+					Name:   cfg.Primary.Name(),
+					Prefix: cfg.Primary.Prefix(),
 					Store:  primaryStore,
 				},
 				Replicas: retentionReplicas,

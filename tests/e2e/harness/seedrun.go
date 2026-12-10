@@ -15,6 +15,7 @@ import (
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	domainManifest "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/manifest"
+	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
 	postgresAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/postgres"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/runid"
 )
@@ -114,6 +115,7 @@ func readAndWait(stream definitions.DumpStream) ([]byte, error) {
 
 // SeedRunArgs holds the inputs for SeedRun.
 type SeedRunArgs struct {
+	Provider        config.StorageProvider
 	Bucket          string
 	Prefix          string
 	RunID           string
@@ -188,7 +190,10 @@ func (e *Environment) SeedRun(ctx context.Context, args SeedRunArgs) (SeedRunRes
 		return SeedRunResult{}, err
 	}
 
-	bucket := e.Storage.Bucket(args.Bucket)
+	bucket, err := e.seedBucket(args)
+	if err != nil {
+		return SeedRunResult{}, err
+	}
 	databaseCiphertext, databaseObject, err := encryptObject(ctx, encryptObjectArgs{
 		Encryptor:  encryptor,
 		Algorithm:  args.Identity.Algorithm,
@@ -348,13 +353,31 @@ func encryptBytes(ctx context.Context, args encryptBytesArgs) ([]byte, error) {
 }
 
 type putEncryptedObjectArgs struct {
-	Bucket      *Bucket
+	Bucket      objectPutter
 	Key         string
 	Data        []byte
 	RunID       string
 	Kind        string
 	Algorithm   constants.EncryptionAlgorithm
 	Compression constants.Compression
+}
+
+// objectPutter is the subset of a bucket handle needed to seed objects. Both
+// the S3 and GCS harness buckets implement it.
+type objectPutter interface {
+	PutObject(context.Context, PutObjectArgs) error
+}
+
+// seedBucket returns the bucket handle for the requested provider.
+func (e *Environment) seedBucket(args SeedRunArgs) (objectPutter, error) {
+	switch args.Provider {
+	case "", config.StorageProviderS3:
+		return e.Storage.Bucket(args.Bucket), nil
+	case config.StorageProviderGCS:
+		return e.GCS.Bucket(args.Bucket), nil
+	default:
+		return nil, fmt.Errorf("unsupported seed provider %q", args.Provider)
+	}
 }
 
 func putEncryptedObject(ctx context.Context, args putEncryptedObjectArgs) error {

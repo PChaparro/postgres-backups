@@ -101,13 +101,14 @@ func runReplicate(args runReplicateArgs) error {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{Code: 1, Err: err})
 	}
 	replicas, err := buildReplicaTargets(buildReplicaTargetsArgs{
+		Context:  args.Command.Context(),
 		Targets:  targets,
 		NewStore: args.Dependencies.NewStore,
 	})
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{Code: 1, Err: err})
 	}
-	primaryStore, err := args.Dependencies.NewStore(cfg.Primary)
+	primaryStore, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -117,7 +118,7 @@ func runReplicate(args runReplicateArgs) error {
 
 	useCase := backupUseCases.NewReplicateUseCase(backupUseCases.NewReplicateUseCaseArgs{
 		Source:       primaryStore,
-		SourcePrefix: cfg.Primary.Prefix,
+		SourcePrefix: cfg.Primary.Prefix(),
 		Replicas:     replicas,
 	})
 
@@ -161,6 +162,7 @@ func runReplicate(args runReplicateArgs) error {
 
 	if !args.DryRun && cfg.Retention.Enabled {
 		retentionReplicas, err := buildRetentionTargets(buildRetentionTargetsArgs{
+			Context:  args.Command.Context(),
 			Targets:  cfg.Replicas,
 			NewStore: args.Dependencies.NewStore,
 		})
@@ -178,8 +180,8 @@ func runReplicate(args runReplicateArgs) error {
 				Command: "replicate",
 				Policy:  cfg.Retention,
 				Primary: retentionUseCases.Target{
-					Name:   cfg.Primary.Name,
-					Prefix: cfg.Primary.Prefix,
+					Name:   cfg.Primary.Name(),
+					Prefix: cfg.Primary.Prefix(),
 					Store:  primaryStore,
 				},
 				Replicas: retentionReplicas,

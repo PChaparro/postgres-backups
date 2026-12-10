@@ -141,14 +141,16 @@ func (s *Storage) Target(args TargetArgs) config.StorageTarget {
 	if endpoint == "" {
 		endpoint = s.Endpoint
 	}
-	return config.StorageTarget{
-		Name:            args.Name,
-		Role:            args.Role,
-		Provider:        config.StorageProviderS3,
+	return &config.S3Target{
+		TargetMeta: config.TargetMeta{
+			TargetName:     args.Name,
+			TargetRole:     args.Role,
+			TargetProvider: config.StorageProviderS3,
+			TargetPrefix:   args.Prefix,
+		},
 		Bucket:          args.Bucket,
 		Region:          s.Region,
-		Endpoint:        endpoint,
-		Prefix:          args.Prefix,
+		EndpointURL:     endpoint,
 		ForcePathStyle:  true,
 		AccessKeyID:     s.AccessKey,
 		SecretAccessKey: s.SecretKey,
@@ -157,6 +159,11 @@ func (s *Storage) Target(args TargetArgs) config.StorageTarget {
 
 // TargetsJSON serializes storage targets for the CLI environment.
 func (s *Storage) TargetsJSON(targets ...config.StorageTarget) (string, error) {
+	return marshalTargets(targets...)
+}
+
+// marshalTargets serializes storage targets for the CLI environment.
+func marshalTargets(targets ...config.StorageTarget) (string, error) {
 	payload := config.StorageTargets{
 		Version: config.StorageTargetsVersion,
 		Targets: targets,

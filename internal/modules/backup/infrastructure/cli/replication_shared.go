@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
@@ -18,7 +19,7 @@ import (
 // ReplicationDependencies provides the adapters used by replication commands.
 type ReplicationDependencies struct {
 	// NewStore builds an object store for one target.
-	NewStore func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
+	NewStore func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 }
 
 // loadReplicationConfig loads configuration that does not consume the source
@@ -67,14 +68,14 @@ func selectReplicationTargets(args selectReplicationTargetsArgs) ([]config.Stora
 	}
 
 	for _, target := range args.Targets {
-		if target.Name == selected {
+		if target.Name() == selected {
 			return []config.StorageTarget{target}, nil
 		}
 	}
 
 	names := make([]string, 0, len(args.Targets))
 	for _, target := range args.Targets {
-		names = append(names, target.Name)
+		names = append(names, target.Name())
 	}
 
 	return nil, fmt.Errorf(
@@ -88,13 +89,13 @@ func selectReplicationTargets(args selectReplicationTargetsArgs) ([]config.Stora
 func buildReplicaTargets(args buildReplicaTargetsArgs) ([]backupUseCases.ReplicaTarget, error) {
 	replicas := make([]backupUseCases.ReplicaTarget, 0, len(args.Targets))
 	for _, target := range args.Targets {
-		store, err := args.NewStore(target)
+		store, err := args.NewStore(args.Context, target)
 		if err != nil {
-			return nil, fmt.Errorf("creating replica store %q: %w", target.Name, err)
+			return nil, fmt.Errorf("creating replica store %q: %w", target.Name(), err)
 		}
 		replicas = append(replicas, backupUseCases.ReplicaTarget{
-			Name:   target.Name,
-			Prefix: target.Prefix,
+			Name:   target.Name(),
+			Prefix: target.Prefix(),
 			Store:  store,
 		})
 	}
@@ -104,8 +105,9 @@ func buildReplicaTargets(args buildReplicaTargetsArgs) ([]backupUseCases.Replica
 
 // buildReplicaTargetsArgs holds the inputs for buildReplicaTargets.
 type buildReplicaTargetsArgs struct {
+	Context  context.Context
 	Targets  []config.StorageTarget
-	NewStore func(config.StorageTarget) (sharedDefinitions.ObjectStore, error)
+	NewStore func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 }
 
 // writeJSONArgs holds the inputs for writeJSON.
