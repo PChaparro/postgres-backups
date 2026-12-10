@@ -9,35 +9,36 @@ Decide these values before writing code:
 - **Provider identifier**: a lowercase, stable value such as `s3`. It appears in configuration and errors, so keep it short and permanent.
 - **API and client library**: use an established client for the provider. Do not hand-roll signing, retries, or multipart uploads.
 - **Addressing and region**: determine whether the provider needs a custom endpoint, path-style addressing, and a signing region.
-- **Credential model**: the current adapter supports static access keys only. If the provider needs another model, decide whether to extend the configuration schema or keep the adapter out of scope.
+- **Credential model**: decide how the provider authenticates. The S3 adapter supports static access keys; the GCS adapter supports a service account file, inline service account JSON, and Application Default Credentials. If the new provider needs another model, extend the configuration schema deliberately.
 - **Object semantics**: confirm how the provider reports missing objects, lists paginated results, and handles multipart aborts.
 
 ## Implementation checklist
 
 | Step | Where | What to change |
 | --- | --- | --- |
-| 1 | `internal/modules/shared/infrastructure/config/config.go` | Add the `StorageProvider` constant and accept it in `validateTarget`. Keep provider vocabulary in infrastructure config. |
-| 2 | `internal/modules/shared/infrastructure/config/config.go` | Add target fields only if they are meaningful to every provider. Provider-specific settings belong in infrastructure, never in domain or application. |
+| 1 | `internal/modules/shared/infrastructure/config/config.go` | Add the `StorageProvider` constant, include it in `AllStorageProviders`, and define a concrete target type that embeds `TargetMeta`. |
+| 2 | `internal/modules/shared/infrastructure/config/config.go` | Add the provider case to `StorageTargets.UnmarshalJSON`; decode the concrete type with `DisallowUnknownFields`. Provider-specific fields belong on the concrete target, never on `TargetMeta`. |
 | 3 | `internal/modules/shared/infrastructure/implementations/<provider>/` | Implement `definitions.ObjectStore`. Keep SDK types and provider-specific error mapping inside this package. |
-| 4 | `cmd/cli/main.go` | Select the adapter in `newStore`. Return a clear error for an unknown provider; do not fall back to S3. |
+| 4 | `cmd/cli/main.go` | Select the adapter in `newStore(ctx, target)`. Return a clear error for an unknown provider; do not fall back to S3. |
 | 5 | Commit ordering | Preserve the existing invariant: data objects first, manifest last. Replication copies the manifest last. |
 | 6 | Tests | Add contract tests against a real disposable instance and E2E coverage for backup, verify, restore, replicate, reconcile, and retention. |
-| 7 | Documentation | Update `docs/commands/README.md`, `docs/providers/README.md`, and `docs/operations.md` when operational behavior changes. |
+| 7 | Documentation | Update `docs/storage-targets.md`, `docs/providers/README.md`, and `docs/operations.md` when operational behavior changes. |
 | 8 | Provider matrix | Record the validation evidence and status in `docs/providers/README.md`. |
 
 ## Configuration rules
 
-`StorageTarget` and `StorageProvider` live in `internal/modules/shared/infrastructure/config/config.go`. Keep these rules:
+`StorageTarget` is an interface and `StorageProvider` lives in `internal/modules/shared/infrastructure/config/config.go`. Keep these rules:
 
 - `STORAGE_TARGETS` is versioned JSON. `version` is required and currently must be `1`. A breaking schema change needs a new version and an explicit rejection path for old documents.
 - Exactly one target must have `role: primary`; the rest are replicas. Target names must be unique, and two targets must not resolve to the same provider, endpoint, bucket, and prefix.
 - `provider` must be one of the supported values. An unknown provider is a configuration error, not a runtime fallback.
-- Required fields are validated before any storage I/O. Constructors must not perform network calls.
+- Each provider has a concrete target type embedding `TargetMeta` and implementing `StorageTarget`. `StorageTargets.UnmarshalJSON` reads `provider`, selects the concrete type, and decodes with `json.Decoder.DisallowUnknownFields`. This rejects unknown fields and fields from another provider without a hardcoded list of field names.
+- Required fields are validated by the concrete target before any storage I/O. Constructors must not perform network calls when credentials are explicit.
 - An endpoint, when present, is an origin URL with an `http` or `https` scheme and no path, query, fragment, or user information. Empty means the provider default.
 - A prefix must not contain backslashes or `..` segments.
-- Errors name the offending field but never print credentials.
+- Errors name the offending field but never print credentials, credential-file paths, or JSON documents.
 
-Do not add provider-specific fields to `StorageTarget` unless every provider can ignore them safely. A nested provider configuration is acceptable inside infrastructure, but it must not leak into application or domain types.
+Do not add provider-specific fields to `TargetMeta`. Add them to the provider's concrete target type and decode them strictly, so a field that belongs to another provider is rejected rather than silently ignored.
 
 ## Adapter contract
 
@@ -49,7 +50,7 @@ Implement all five methods in `definitions.ObjectStore`.
 | `Get` | Return a body owned by the caller and the reported size, or `-1` when unknown. Check the context and reject an empty key. Map a missing object to `sharedErrors.ErrObjectNotFound`. |
 | `Stat` | Report the stored size without downloading the object. Map a missing object to `sharedErrors.ErrObjectNotFound`. |
 | `List` | Return objects in ascending lexicographic order, honor `Prefix`, `StartAfter`, `Token`, and `MaxKeys`, and set `NextToken` when more pages exist. Do not return only the first page when the provider paginates. |
-| `Delete` | Remove one object. The current S3 adapter treats a missing key as success; match that idempotent behavior unless the contract changes deliberately. |
+| `Delete` | Remove one object. The current adapters treat a missing key as success; match that idempotent behavior unless the contract changes deliberately. |
 
 Additional rules:
 
@@ -73,8 +74,10 @@ The use cases depend on these invariants, regardless of provider:
 
 Add the provider to the `newStore` switch in `cmd/cli/main.go`. Keep the wiring explicit:
 
-- `newStore(config.StorageTarget)` returns the adapter for the configured provider.
+- `newStore(ctx, config.StorageTarget)` returns the adapter for the configured provider.
 - Unknown providers return an error before any command starts storage work.
+- The context is passed so credential resolution that supports ADC can honor command cancellation.
+- A per-target switch makes mixed-provider configurations work: an S3 primary with a GCS replica, or the reverse.
 - Do not add a registry, `init`-time registration, or reflection-based plugin loading.
 
 ## Tests
@@ -97,7 +100,7 @@ Run focused tests while iterating, then the relevant package and E2E target befo
 
 Update every place that lists providers or target fields:
 
-- `docs/commands/README.md` for `STORAGE_TARGETS` fields and validation.
+- `docs/storage-targets.md` for the `STORAGE_TARGETS` schema, common and provider-specific fields, credential modes, and examples.
 - `docs/providers/README.md` for the compatibility matrix, configuration notes, and validation evidence.
 - `docs/operations.md` when monitoring, repair, retention, or recovery behavior changes.
 - `README.md` only when the public feature set changes.

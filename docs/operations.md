@@ -10,7 +10,7 @@ The PostgreSQL client major must be greater than or equal to the server major. T
 
 ## Configuration
 
-Configure each run from the environment documented in [Shared configuration](commands/README.md#shared-configuration) and [backup](commands/backup.md). Operationally, keep the source role read-only, point the storage targets at one primary and the replicas you need, and inject secrets from the scheduler's secret store. Do not put credentials in the repository, the backup bucket, or command-line arguments.
+Configure each run from the environment documented in [Shared configuration](commands/README.md#shared-configuration), [storage targets](storage-targets.md), and [backup](commands/backup.md). Operationally, keep the source role read-only, point the storage targets at one primary and the replicas you need, and inject secrets from the scheduler's secret store. Do not put credentials in the repository, the backup bucket, or command-line arguments.
 
 ## Backup schedule
 
