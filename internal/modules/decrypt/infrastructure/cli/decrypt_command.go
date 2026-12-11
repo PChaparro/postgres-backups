@@ -177,7 +177,10 @@ func runDecrypt(args runDecryptArgs) error {
 		})
 	}
 
-	store, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
+	runContext, cancel := context.WithTimeout(args.Command.Context(), cfg.RunTimeout)
+	defer cancel()
+
+	store, err := args.Dependencies.NewStore(runContext, cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -195,9 +198,6 @@ func runDecrypt(args runDecryptArgs) error {
 			Decryptor: decryptor,
 		}),
 	})
-
-	runContext, cancel := context.WithTimeout(args.Command.Context(), cfg.RunTimeout)
-	defer cancel()
 
 	var stdout io.Writer
 	if args.Stdout {

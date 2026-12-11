@@ -141,16 +141,27 @@ func startProcess(ctx context.Context, args startProcessArgs) (*dumpStream, erro
 		return nil, fmt.Errorf("start %s: %w", args.program, err)
 	}
 
-	return &dumpStream{
+	stream := &dumpStream{
 		program:      args.program,
 		cmd:          cmd,
 		reader:       stdout,
 		stderr:       stderr,
 		passfilePath: args.passfilePath,
-	}, nil
+	}
+	stream.waitValue = sync.OnceValue(stream.waitForProcess)
+	stream.closeValue = sync.OnceValue(func() error {
+		stream.killProcess()
+
+		return stream.waitValue()
+	})
+
+	return stream, nil
 }
 
 // dumpStream exposes one running PostgreSQL tool process.
+//
+// A dumpStream must be built by startProcess; its waitValue and closeValue
+// fields are function values and the zero value is not usable.
 type dumpStream struct {
 	program      string
 	cmd          *exec.Cmd
@@ -158,11 +169,8 @@ type dumpStream struct {
 	stderr       *limitedBuffer
 	passfilePath string
 
-	waitOnce sync.Once
-	waitErr  error
-
-	closeOnce sync.Once
-	closeErr  error
+	waitValue  func() error
+	closeValue func() error
 }
 
 // Reader returns the pg_dump stdout stream.
@@ -172,11 +180,7 @@ func (s *dumpStream) Reader() io.Reader {
 
 // Wait waits for pg_dump, removes the pgpass file, and reports the process result.
 func (s *dumpStream) Wait() error {
-	s.waitOnce.Do(func() {
-		s.waitErr = s.waitForProcess()
-	})
-
-	return s.waitErr
+	return s.waitValue()
 }
 
 // waitForProcess waits for pg_dump and converts a non-zero exit into a contextual error.
@@ -204,12 +208,7 @@ func (s *dumpStream) waitForProcess() error {
 
 // Close stops pg_dump if it is still running, waits for it, and removes the pgpass file.
 func (s *dumpStream) Close() error {
-	s.closeOnce.Do(func() {
-		s.killProcess()
-		s.closeErr = s.Wait()
-	})
-
-	return s.closeErr
+	return s.closeValue()
 }
 
 // killProcess terminates pg_dump when it is still running.

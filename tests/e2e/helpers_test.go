@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -71,14 +72,8 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 		_ = testEnvironment.DropDatabase(cleanupCtx, harness.DropDatabaseArgs{Name: source.Name})
 	})
 
-	provider := args.Provider
-	if provider == "" {
-		provider = config.StorageProviderS3
-	}
-	replicaProvider := args.ReplicaProvider
-	if replicaProvider == "" {
-		replicaProvider = provider
-	}
+	provider := cmp.Or(args.Provider, config.StorageProviderS3)
+	replicaProvider := cmp.Or(args.ReplicaProvider, provider)
 
 	primaryBucketName, primaryBucket := createFixtureBucket(t, ctx, provider)
 
@@ -92,7 +87,7 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 	}
 	replicaBuckets := make([]objectBucket, 0, args.ReplicaCount)
 	replicaBucketNames := make([]string, 0, args.ReplicaCount)
-	for index := 0; index < args.ReplicaCount; index++ {
+	for index := range args.ReplicaCount {
 		replicaBucketName, replicaBucket := createFixtureBucket(t, ctx, replicaProvider)
 		replicaBuckets = append(replicaBuckets, replicaBucket)
 		replicaBucketNames = append(replicaBucketNames, replicaBucketName)
@@ -115,6 +110,11 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 			replicaTarget.EndpointURL = "http://127.0.0.1:1"
 		case *config.GCSTarget:
 			replicaTarget.EndpointURL = "http://127.0.0.1:1"
+		case *config.AzureTarget:
+			replicaTarget.BlobEndpoint = "http://127.0.0.1:1"
+		case *config.SFTPTarget:
+			replicaTarget.Host = "127.0.0.1"
+			replicaTarget.Port = 1
 		default:
 			t.Fatal("replica failure requires a supported replica target")
 		}
@@ -147,9 +147,7 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 	if args.Compression != "" {
 		environment["COMPRESSION"] = string(args.Compression)
 	}
-	for key, value := range args.ExtraEnv {
-		environment[key] = value
-	}
+	maps.Copy(environment, args.ExtraEnv)
 
 	workDir := t.TempDir()
 	fixture := &backupFixture{
@@ -447,6 +445,14 @@ func createFixtureBucket(
 		name, err := testEnvironment.GCS.CreateBucket(ctx)
 		harness.RequireNoError(t, err)
 		return name, testEnvironment.GCS.Bucket(name)
+	case config.StorageProviderAzure:
+		name, err := testEnvironment.Azure.CreateBucket(ctx)
+		harness.RequireNoError(t, err)
+		return name, testEnvironment.Azure.Bucket(name)
+	case config.StorageProviderSFTP:
+		name, err := testEnvironment.SFTP.CreateBucket(ctx)
+		harness.RequireNoError(t, err)
+		return name, testEnvironment.SFTP.Bucket(name)
 	default:
 		t.Fatalf("unsupported fixture provider %q", provider)
 		return "", nil
@@ -466,6 +472,10 @@ func fixtureTarget(
 		return testEnvironment.Storage.Target(args)
 	case config.StorageProviderGCS:
 		return testEnvironment.GCS.Target(args)
+	case config.StorageProviderAzure:
+		return testEnvironment.Azure.Target(args)
+	case config.StorageProviderSFTP:
+		return testEnvironment.SFTP.Target(args)
 	default:
 		t.Fatalf("unsupported fixture provider %q", provider)
 		return nil

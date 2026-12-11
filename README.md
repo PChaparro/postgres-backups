@@ -12,7 +12,7 @@ Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulti
 
 - 🔐 **Encryption:** client-side encryption is mandatory before upload; `ml-kem-768-x25519` is the default post-quantum algorithm, `x25519` is the classical algorithm, and the algorithm set is extensible.
 - 🐘 **PostgreSQL:** supports PostgreSQL 16, 17, and 18 client tools (default 18); use a client major greater than or equal to the server major.
-- 🪣 **Storage:** S3-compatible object storage and Google Cloud Storage are supported today, and the storage layer is extensible to other backends.
+- 🪣 **Storage:** S3-compatible object storage, Google Cloud Storage, Azure Blob Storage, and SFTP are supported today, and the storage layer is extensible to other backends.
 - 🛟 **Recovery:** explicit `verify`, `decrypt`, and `restore` commands.
 - 🔁 **Redundancy:** one primary plus zero or more replicas, with `replicate` and `reconcile` to repair missing objects; this topology supports the 3-2-1 backup rule (three copies, two storage types, one offsite).
 - 🧹 **Retention:** automatic deletion of old, complete runs.

@@ -4,6 +4,7 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -35,10 +36,7 @@ type DumpPlaintextArgs struct {
 
 // DumpPlaintext produces a real pg_dump archive and optional globals script.
 func DumpPlaintext(ctx context.Context, args DumpPlaintextArgs) (SeedPlaintext, string, error) {
-	compression := args.Compression
-	if compression == "" {
-		compression = constants.CompressionGzip
-	}
+	compression := cmp.Or(args.Compression, constants.CompressionGzip)
 
 	dumper := postgresAdapter.NewDumper()
 	version, err := dumper.Version(ctx)
@@ -146,18 +144,12 @@ func (e *Environment) SeedRun(ctx context.Context, args SeedRunArgs) (SeedRunRes
 		return SeedRunResult{}, fmt.Errorf("seed run requires database plaintext")
 	}
 
-	compression := args.Compression
-	if compression == "" {
-		compression = constants.CompressionGzip
-	}
+	compression := cmp.Or(args.Compression, constants.CompressionGzip)
 	createdAt := args.CreatedAt.UTC()
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
 	}
-	version := args.PGDumpVersion
-	if version == "" {
-		version = "pg_dump (PostgreSQL) 18"
-	}
+	version := cmp.Or(args.PGDumpVersion, "pg_dump (PostgreSQL) 18")
 
 	runID := args.RunID
 	if runID == "" {
@@ -277,7 +269,7 @@ func (e *Environment) SeedRun(ctx context.Context, args SeedRunArgs) (SeedRunRes
 			Key:  keys.Manifest,
 			Data: manifestCiphertext,
 			Metadata: map[string]string{
-				"run-id":     runID,
+				"run_id":     runID,
 				"kind":       domainManifest.ObjectKindManifest,
 				"encryption": string(args.Identity.Algorithm),
 			},
@@ -362,8 +354,8 @@ type putEncryptedObjectArgs struct {
 	Compression constants.Compression
 }
 
-// objectPutter is the subset of a bucket handle needed to seed objects. Both
-// the S3 and GCS harness buckets implement it.
+// objectPutter is the subset of a bucket handle needed to seed objects. The
+// S3, GCS, and Azure harness buckets implement it.
 type objectPutter interface {
 	PutObject(context.Context, PutObjectArgs) error
 }
@@ -375,6 +367,10 @@ func (e *Environment) seedBucket(args SeedRunArgs) (objectPutter, error) {
 		return e.Storage.Bucket(args.Bucket), nil
 	case config.StorageProviderGCS:
 		return e.GCS.Bucket(args.Bucket), nil
+	case config.StorageProviderAzure:
+		return e.Azure.Bucket(args.Bucket), nil
+	case config.StorageProviderSFTP:
+		return e.SFTP.Bucket(args.Bucket), nil
 	default:
 		return nil, fmt.Errorf("unsupported seed provider %q", args.Provider)
 	}
@@ -382,7 +378,7 @@ func (e *Environment) seedBucket(args SeedRunArgs) (objectPutter, error) {
 
 func putEncryptedObject(ctx context.Context, args putEncryptedObjectArgs) error {
 	metadata := map[string]string{
-		"run-id":     args.RunID,
+		"run_id":     args.RunID,
 		"kind":       args.Kind,
 		"encryption": string(args.Algorithm),
 	}

@@ -2,10 +2,10 @@
 package s3
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 
@@ -16,16 +16,11 @@ import (
 
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	sharedErrors "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/errors"
+	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/objectstorecommon"
 )
 
 // abortTimeout bounds multipart cleanup after the operation context ends.
-const (
-	// abortTimeout bounds multipart cleanup after the operation context ends.
-	abortTimeout = 30 * time.Second
-
-	// defaultContentType is used when the caller does not provide one.
-	defaultContentType = "application/octet-stream"
-)
+const abortTimeout = 30 * time.Second
 
 // Store implements definitions.ObjectStore against one bucket.
 type Store struct {
@@ -35,6 +30,12 @@ type Store struct {
 }
 
 var _ definitions.ObjectStore = (*Store)(nil)
+
+var errorSanitizer = objectstorecommon.ErrorSanitizer{
+	Provider: "s3",
+	Code:     s3ErrorCode,
+	Status:   s3HTTPStatus,
+}
 
 // NewStore builds an object store for the configured bucket. It performs no
 // network I/O.
@@ -82,11 +83,8 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 		return definitions.PutResult{}, errors.New("s3: object body is required")
 	}
 
-	body := &countingReader{ctx: ctx, reader: request.Body}
-	contentType := request.ContentType
-	if contentType == "" {
-		contentType = defaultContentType
-	}
+	body := objectstorecommon.NewCountingReader(ctx, request.Body)
+	contentType := cmp.Or(request.ContentType, objectstorecommon.DefaultContentType)
 	input := &transfermanager.UploadObjectInput{
 		Bucket:      aws.String(s.bucket),
 		Key:         aws.String(request.Key),
@@ -97,7 +95,7 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 
 	output, err := s.uploader.UploadObject(ctx, input)
 	if err != nil {
-		return definitions.PutResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.PutResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "upload",
 			Subject:   request.Key,
 			Err:       err,
@@ -106,7 +104,7 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 
 	// ContentLength reports the object size measured by the transfer manager,
 	// which remains correct when a multipart upload retries part reads.
-	size := body.count
+	size := body.Count()
 	if output.ContentLength != nil {
 		size = *output.ContentLength
 	}
@@ -132,7 +130,7 @@ func (s *Store) Get(ctx context.Context, request definitions.GetRequest) (defini
 		if isNotFound(err) {
 			return definitions.GetResult{}, fmt.Errorf("s3: get %q: %w", request.Key, sharedErrors.ErrObjectNotFound)
 		}
-		return definitions.GetResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.GetResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "get",
 			Subject:   request.Key,
 			Err:       err,
@@ -145,10 +143,11 @@ func (s *Store) Get(ctx context.Context, request definitions.GetRequest) (defini
 	}
 
 	return definitions.GetResult{
-		Body: &sanitizedBody{
-			body: output.Body,
-			key:  request.Key,
-		},
+		Body: objectstorecommon.NewSanitizedBody(objectstorecommon.SanitizedBodyArgs{
+			Body:      output.Body,
+			Key:       request.Key,
+			Sanitizer: errorSanitizer,
+		}),
 		Size: size,
 	}, nil
 }
@@ -171,7 +170,7 @@ func (s *Store) Stat(ctx context.Context, request definitions.StatRequest) (defi
 		if isNotFound(err) {
 			return definitions.StatResult{}, fmt.Errorf("s3: stat %q: %w", request.Key, sharedErrors.ErrObjectNotFound)
 		}
-		return definitions.StatResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.StatResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "stat",
 			Subject:   request.Key,
 			Err:       err,
@@ -206,7 +205,7 @@ func (s *Store) List(ctx context.Context, request definitions.ListRequest) (defi
 
 	output, err := s.client.ListObjectsV2(ctx, input)
 	if err != nil {
-		return definitions.ListResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.ListResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "list",
 			Subject:   request.Prefix,
 			Err:       err,
@@ -247,7 +246,7 @@ func (s *Store) Delete(ctx context.Context, request definitions.DeleteRequest) e
 		Key:    aws.String(request.Key),
 	})
 	if err != nil {
-		return sanitizeError(sanitizeErrorArgs{
+		return errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "delete",
 			Subject:   request.Key,
 			Err:       err,
@@ -271,108 +270,30 @@ type s3StatusError interface {
 
 // isNotFound reports whether err represents a missing S3 object.
 func isNotFound(err error) bool {
-	if apiError, ok := errors.AsType[s3APIError](err); ok {
-		switch apiError.ErrorCode() {
-		case "NoSuchKey", "NotFound":
-			return true
-		}
+	switch s3ErrorCode(err) {
+	case "NoSuchKey", "NotFound":
+		return true
 	}
 
+	return s3HTTPStatus(err) == 404
+}
+
+// s3ErrorCode exposes the provider error code when present.
+func s3ErrorCode(err error) string {
+	apiError, ok := errors.AsType[s3APIError](err)
+	if !ok {
+		return ""
+	}
+
+	return apiError.ErrorCode()
+}
+
+// s3HTTPStatus exposes the provider HTTP status when present.
+func s3HTTPStatus(err error) int {
 	statusError, ok := errors.AsType[s3StatusError](err)
-	return ok && statusError.HTTPStatusCode() == 404
-}
-
-// sanitizeErrorArgs holds the inputs for sanitizeError.
-type sanitizeErrorArgs struct {
-	Operation string
-	Subject   string
-	Err       error
-}
-
-// sanitizeError keeps operation context while hiding the provider's raw request
-// details, which may contain URLs or credentials.
-func sanitizeError(args sanitizeErrorArgs) error {
-	if args.Err == nil {
-		return nil
+	if !ok {
+		return 0
 	}
 
-	summary := fmt.Sprintf("s3: %s %q failed", args.Operation, args.Subject)
-	if apiError, ok := errors.AsType[s3APIError](args.Err); ok {
-		if code := strings.TrimSpace(apiError.ErrorCode()); code != "" {
-			summary += ": " + code
-		}
-	}
-	if statusError, ok := errors.AsType[s3StatusError](args.Err); ok {
-		if status := statusError.HTTPStatusCode(); status > 0 {
-			summary += fmt.Sprintf(" (HTTP %d)", status)
-		}
-	}
-
-	return &sanitizedError{message: summary, cause: args.Err}
-}
-
-// sanitizedError exposes a safe summary while preserving the original cause for
-// errors.Is and errors.As.
-type sanitizedError struct {
-	message string
-	cause   error
-}
-
-func (err *sanitizedError) Error() string {
-	return err.message
-}
-
-func (err *sanitizedError) Unwrap() error {
-	return err.cause
-}
-
-// sanitizedBody sanitizes read and close errors from a downloaded object.
-type sanitizedBody struct {
-	body io.ReadCloser
-	key  string
-}
-
-func (body *sanitizedBody) Read(data []byte) (int, error) {
-	read, err := body.body.Read(data)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return read, sanitizeError(sanitizeErrorArgs{
-			Operation: "download",
-			Subject:   body.key,
-			Err:       err,
-		})
-	}
-
-	return read, err
-}
-
-func (body *sanitizedBody) Close() error {
-	if err := body.body.Close(); err != nil {
-		return sanitizeError(sanitizeErrorArgs{
-			Operation: "close",
-			Subject:   body.key,
-			Err:       err,
-		})
-	}
-
-	return nil
-}
-
-// countingReader counts bytes read from the wrapped reader and stops once the
-// operation context is done, so buffered uploads honor cancellation.
-type countingReader struct {
-	ctx    context.Context
-	reader io.Reader
-	count  int64
-}
-
-// Read reads from the wrapped reader, adding the result to the byte count.
-func (r *countingReader) Read(buffer []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-
-	read, err := r.reader.Read(buffer)
-	r.count += int64(read)
-
-	return read, err
+	return statusError.HTTPStatusCode()
 }

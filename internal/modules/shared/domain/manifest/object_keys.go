@@ -67,12 +67,8 @@ func ObjectKindForKey(key string) string {
 // RunPrefixFromManifestKey returns the run prefix for a canonical manifest key.
 func RunPrefixFromManifestKey(key string) (string, bool) {
 	suffix := "/" + manifestObjectName
-	if !strings.HasSuffix(key, suffix) {
-		return "", false
-	}
-
-	runPrefix := strings.TrimSuffix(key, suffix)
-	if runPrefix == "" {
+	runPrefix, ok := strings.CutSuffix(key, suffix)
+	if !ok || runPrefix == "" {
 		return "", false
 	}
 

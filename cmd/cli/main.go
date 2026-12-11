@@ -17,9 +17,11 @@ import (
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
 	agemlkem768x25519 "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/agemlkem768x25519"
 	agex25519 "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/agex25519"
+	azureAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/azure"
 	gcsAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/gcs"
 	postgresAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/postgres"
 	s3Adapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/s3"
+	sftpAdapter "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/sftp"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/logging"
 	verifyCLI "github.com/PChaparro/postgres-backups/internal/modules/verify/infrastructure/cli"
 	"go.uber.org/zap"
@@ -52,6 +54,30 @@ func main() {
 				CredentialsFile: typed.CredentialsFile,
 				CredentialsJSON: typed.CredentialsJSON,
 				CredentialsADC:  typed.CredentialsADC,
+			})
+		case *config.AzureTarget:
+			return azureAdapter.NewStore(ctx, azureAdapter.Config{
+				Name:              typed.Name(),
+				AccountName:       typed.AccountName,
+				Container:         typed.Container,
+				BlobEndpoint:      typed.BlobEndpoint,
+				AccountKey:        typed.AccountKey,
+				SASToken:          typed.SASToken,
+				DefaultCredential: typed.DefaultCredential,
+			})
+		case *config.SFTPTarget:
+			return sftpAdapter.NewStore(ctx, sftpAdapter.Config{
+				Name:                 typed.Name(),
+				Host:                 typed.Host,
+				Port:                 typed.Port,
+				User:                 typed.User,
+				BasePath:             typed.BasePath,
+				Password:             typed.Password,
+				PrivateKey:           typed.PrivateKey,
+				PrivateKeyFile:       typed.PrivateKeyFile,
+				PrivateKeyPassphrase: typed.PrivateKeyPassphrase,
+				KnownHosts:           typed.KnownHosts,
+				HostKey:              typed.HostKey,
 			})
 		default:
 			return nil, fmt.Errorf("unsupported storage provider %q", target.Provider())

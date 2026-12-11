@@ -2,7 +2,10 @@
 
 package harness
 
-import "os"
+import (
+	"maps"
+	"os"
+)
 
 func baseEnv(overrides map[string]string) []string {
 	environment := map[string]string{
@@ -12,9 +15,7 @@ func baseEnv(overrides map[string]string) []string {
 		"LANG":   "C",
 		"TZ":     "UTC",
 	}
-	for key, value := range overrides {
-		environment[key] = value
-	}
+	maps.Copy(environment, overrides)
 
 	result := make([]string, 0, len(environment))
 	for key, value := range environment {

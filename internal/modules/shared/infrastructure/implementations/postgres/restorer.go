@@ -153,7 +153,7 @@ func validateGlobalsStderr(stderr string) error {
 		return errors.New("psql stderr exceeded the capture limit")
 	}
 
-	for _, rawLine := range strings.Split(stderr, "\n") {
+	for rawLine := range strings.SplitSeq(stderr, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue

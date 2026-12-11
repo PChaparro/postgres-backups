@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -116,7 +117,7 @@ func TestValidateManifest(t *testing.T) {
 			name: "unexpected key",
 			manifest: func() domainManifest.Manifest {
 				copy := valid
-				copy.Objects = append([]domainManifest.ManifestObject(nil), valid.Objects...)
+				copy.Objects = slices.Clone(valid.Objects)
 				copy.Objects[0].Key = "prod/app/other/database.dump.enc"
 				return copy
 			}(),
@@ -126,7 +127,7 @@ func TestValidateManifest(t *testing.T) {
 			name: "invalid digest",
 			manifest: func() domainManifest.Manifest {
 				copy := valid
-				copy.Objects = append([]domainManifest.ManifestObject(nil), valid.Objects...)
+				copy.Objects = slices.Clone(valid.Objects)
 				copy.Objects[0].PlaintextSHA256 = strings.Repeat("A", 64)
 				return copy
 			}(),
@@ -136,7 +137,7 @@ func TestValidateManifest(t *testing.T) {
 			name: "negative size",
 			manifest: func() domainManifest.Manifest {
 				copy := valid
-				copy.Objects = append([]domainManifest.ManifestObject(nil), valid.Objects...)
+				copy.Objects = slices.Clone(valid.Objects)
 				copy.Objects[0].PlaintextSize = -1
 				return copy
 			}(),

@@ -9,8 +9,8 @@ Decide these values before writing code:
 - **Provider identifier**: a lowercase, stable value such as `s3`. It appears in configuration and errors, so keep it short and permanent.
 - **API and client library**: use an established client for the provider. Do not hand-roll signing, retries, or multipart uploads.
 - **Addressing and region**: determine whether the provider needs a custom endpoint, path-style addressing, and a signing region.
-- **Credential model**: decide how the provider authenticates. The S3 adapter supports static access keys; the GCS adapter supports a service account file, inline service account JSON, and Application Default Credentials. If the new provider needs another model, extend the configuration schema deliberately.
-- **Object semantics**: confirm how the provider reports missing objects, lists paginated results, and handles multipart aborts.
+- **Credential model**: decide how the provider authenticates. The S3 adapter supports static access keys; the GCS adapter supports a service account file, inline service account JSON, and Application Default Credentials; the Azure adapter supports a storage account key, a container SAS, and Microsoft Entra ID through `DefaultAzureCredential`; the SFTP adapter supports password, inline private key, and mounted private-key authentication, with a separately configured host-key trust mode. If the new provider needs another model, extend the configuration schema deliberately.
+- **Object semantics**: confirm how the provider reports missing objects, lists paginated results, and handles multipart aborts. Also determine whether the provider can persist object metadata and content types, and whether listing is server-side or client-side.
 
 ## Implementation checklist
 
@@ -30,11 +30,11 @@ Decide these values before writing code:
 `StorageTarget` is an interface and `StorageProvider` lives in `internal/modules/shared/infrastructure/config/config.go`. Keep these rules:
 
 - `STORAGE_TARGETS` is versioned JSON. `version` is required and currently must be `1`. A breaking schema change needs a new version and an explicit rejection path for old documents.
-- Exactly one target must have `role: primary`; the rest are replicas. Target names must be unique, and two targets must not resolve to the same provider, endpoint, bucket, and prefix.
+- Exactly one target must have `role: primary`; the rest are replicas. Target names must be unique, and two targets must not resolve to the same provider, endpoint, storage account or tenant scope, bucket or container, SSH user and base path, and prefix.
 - `provider` must be one of the supported values. An unknown provider is a configuration error, not a runtime fallback.
 - Each provider has a concrete target type embedding `TargetMeta` and implementing `StorageTarget`. `StorageTargets.UnmarshalJSON` reads `provider`, selects the concrete type, and decodes with `json.Decoder.DisallowUnknownFields`. This rejects unknown fields and fields from another provider without a hardcoded list of field names.
 - Required fields are validated by the concrete target before any storage I/O. Constructors must not perform network calls when credentials are explicit.
-- An endpoint, when present, is an origin URL with an `http` or `https` scheme and no path, query, fragment, or user information. Empty means the provider default.
+- An endpoint, when present, is an `http` or `https` URL with no query, fragment, or user information. The common rule is an origin-only URL with no path. A provider that needs a service URL with a path, such as Azure Blob Storage with Azurite or a private endpoint, must validate that exception explicitly. Empty means the provider default. A non-HTTP provider such as SFTP should model its address as explicit host, port, and user fields; its `Endpoint()` value is diagnostic, not transport configuration.
 - A prefix must not contain backslashes or `..` segments.
 - Errors name the offending field but never print credentials, credential-file paths, or JSON documents.
 
@@ -46,10 +46,10 @@ Implement all five methods in `definitions.ObjectStore`.
 
 | Method | Requirements |
 | --- | --- |
-| `Put` | Stream the body to the provider; do not buffer the entire object. Return the stored size. Check the context and reject an empty key. Abort multipart uploads on failure so incomplete parts do not accumulate. |
+| `Put` | Stream the body to the provider; do not buffer the entire object. Return the stored size. Check the context and reject an empty key. Abort multipart uploads on failure so incomplete parts do not accumulate. If the provider has no explicit abort, document its cleanup behavior; Azure block blobs discard uncommitted blocks automatically. |
 | `Get` | Return a body owned by the caller and the reported size, or `-1` when unknown. Check the context and reject an empty key. Map a missing object to `sharedErrors.ErrObjectNotFound`. |
 | `Stat` | Report the stored size without downloading the object. Map a missing object to `sharedErrors.ErrObjectNotFound`. |
-| `List` | Return objects in ascending lexicographic order, honor `Prefix`, `StartAfter`, `Token`, and `MaxKeys`, and set `NextToken` when more pages exist. Do not return only the first page when the provider paginates. |
+| `List` | Return objects in ascending lexicographic order, honor `Prefix`, `StartAfter`, `Token`, and `MaxKeys`, and set `NextToken` when more pages exist. Do not return only the first page when the provider paginates. If the provider has no server-side pagination, bound the traversal, use literal prefix semantics rather than treating a prefix as a directory, sort globally by object key, skip non-regular entries, and document the memory and latency cost. |
 | `Delete` | Remove one object. The current adapters treat a missing key as success; match that idempotent behavior unless the contract changes deliberately. |
 
 Additional rules:
@@ -77,7 +77,7 @@ Add the provider to the `newStore` switch in `cmd/cli/main.go`. Keep the wiring 
 - `newStore(ctx, config.StorageTarget)` returns the adapter for the configured provider.
 - Unknown providers return an error before any command starts storage work.
 - The context is passed so credential resolution that supports ADC can honor command cancellation.
-- A per-target switch makes mixed-provider configurations work: an S3 primary with a GCS replica, or the reverse.
+- A per-target switch makes mixed-provider configurations work: an S3 primary with a GCS, Azure, or SFTP replica, or the reverse.
 - Do not add a registry, `init`-time registration, or reflection-based plugin loading.
 
 ## Tests
@@ -89,10 +89,11 @@ Storage is a core dependency; do not mock it in E2E tests.
    - `Stat` on an existing and a missing key.
    - `List` with prefixes, pagination, `StartAfter`, and `MaxKeys`.
    - `Delete` on an existing key and on a missing key.
-   - Context cancellation and an aborted multipart upload.
+   - Context cancellation and an aborted multipart upload, or the provider's documented cleanup behavior when it has no explicit abort.
+   - For a client-side listing provider such as SFTP, bounded traversal, pagination, symlink rejection, and cancellation while listing.
 2. **CLI tests** for provider selection and configuration validation before storage I/O.
 3. **E2E tests** with real PostgreSQL and the real provider or a compatible disposable instance: backup, verify, decrypt, restore, replicate, reconcile, and retention.
-4. **Staging validation** for a managed provider that cannot run in CI. Record the evidence in the provider matrix.
+4. **Staging validation** for a managed capability that cannot run in CI, such as an HNS-enabled Azure account, Entra ID credentials, or a host certificate authority for SFTP. Keep configuration and constructor checks in the suite, document the gap, and do not present the capability as E2E-verified.
 
 Run focused tests while iterating, then the relevant package and E2E target before proposing the change.
 
@@ -114,6 +115,8 @@ Update every place that lists providers or target fields:
 - Logging credentials, signed URLs, or raw provider responses.
 - Assuming path-style addressing or a fixed region for every provider.
 - Requiring an endpoint for a provider that uses its default endpoint.
+- Treating a remote base path as a sandbox instead of relying on server-side permissions.
+- Accepting host certificate authorities or adding an insecure host-key mode without an explicit design decision.
 - Adding a provider value to configuration without adding the adapter and composition-root case.
 
 ## Security warnings
@@ -122,5 +125,6 @@ Update every place that lists providers or target fields:
 - Use HTTPS endpoints. Plain HTTP is only acceptable for a disposable local instance.
 - Never log credentials, signed URLs, or object contents.
 - Never commit credentials, bucket names tied to a private account, or provider configuration with secrets.
-- Configure a lifecycle rule to abort incomplete multipart uploads; client-side cleanup is best-effort.
+- For SFTP, prefer a mounted private key over a password or inline key, pin the host key, and use a dedicated SSH account whose backup tree cannot be modified by untrusted users.
+- Configure a lifecycle rule to abort incomplete multipart uploads where the provider supports them; client-side cleanup is best-effort.
 - Treat provider-side encryption and bucket policies as defense in depth, not as replacements for client-side encryption.

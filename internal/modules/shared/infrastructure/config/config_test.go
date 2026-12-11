@@ -23,6 +23,10 @@ const validTargetsJSON = `{"version":1,"targets":[{"name":"primary","role":"prim
 
 const gcsTargetsJSON = `{"version":1,"targets":[{"name":"gcs","role":"primary","provider":"gcs","bucket":"backups","credentials_adc":true}]}`
 
+const testSFTPHostKey = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILp4fqiiDOfSSyKMr1soPLX0K/2O2GFv2gSnMBKoRT4E sftp-config-test`
+
+const testSFTPHostCertificate = `ssh-ed25519-cert-v01@openssh.com AAAAIHNzaC1lZDI1NTE5LWNlcnQtdjAxQG9wZW5zc2guY29tAAAAIEnuOf7WJVwdtnQB/Wn+WTRPvOWs80q3dpK3ai2jDBWRAAAAILp4fqiiDOfSSyKMr1soPLX0K/2O2GFv2gSnMBKoRT4EAAAAAAAAAAAAAAACAAAACXNmdHAtdGVzdAAAAA0AAAAJbG9jYWxob3N0AAAAAGscIUgAAAAAaxwvrQAAAAAAAAAAAAAAAAAAADMAAAALc3NoLWVkMjU1MTkAAAAgfEnMzZxpvalX+JdUHo2Ec13zdQkQ+8fmWQhp+CvqIc8AAABTAAAAC3NzaC1lZDI1NTE5AAAAQJXR6ATGuC2ga5s4tr8eBFy+zp+j73lvzGGW71S1hVR9gMuV6TJpNWTDJPxgCpNYaZcnRr9zo5CEQmCm7EaWZwU= sftp-config-test`
+
 var (
 	testMLKEM768X25519Recipient    = mustMLKEM768X25519Recipient()
 	testMLKEM768X25519RecipientTwo = mustMLKEM768X25519Recipient()
@@ -407,6 +411,95 @@ func TestParseStorageTargets(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "azure with shared key",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "azure",
+						"role": "primary",
+						"provider": "azure",
+						"account_name": "backups",
+						"container": "backups",
+						"account_key": "dGVzdC1hY2NvdW50LWtleQ=="
+					}
+				]
+			}`,
+		},
+		{
+			name: "azure rejects s3 fields",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "azure",
+						"role": "primary",
+						"provider": "azure",
+						"account_name": "backups",
+						"container": "backups",
+						"account_key": "dGVzdC1hY2NvdW50LWtleQ==",
+						"region": "us-east-1"
+					}
+				]
+			}`,
+			wantErr: true,
+		},
+		{
+			name: "sftp with password and host key",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "sftp",
+						"role": "primary",
+						"provider": "sftp",
+						"host": "backup.example.com",
+						"port": 2222,
+						"user": "backup",
+						"password": "secret",
+						"host_key": "` + testSFTPHostKey + `"
+					}
+				]
+			}`,
+		},
+		{
+			name: "sftp with private key file and known hosts",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "sftp",
+						"role": "primary",
+						"provider": "sftp",
+						"host": "backup.example.com",
+						"user": "backup",
+						"base_path": "/srv/backups",
+						"private_key_file": "/run/secrets/sftp_key",
+						"known_hosts": "/run/secrets/known_hosts"
+					}
+				]
+			}`,
+		},
+		{
+			name: "sftp rejects s3 fields",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "sftp",
+						"role": "primary",
+						"provider": "sftp",
+						"host": "backup.example.com",
+						"user": "backup",
+						"password": "secret",
+						"host_key": "` + testSFTPHostKey + `",
+						"region": "us-east-1"
+					}
+				]
+			}`,
+			wantErr: true,
+		},
+		{
 			name: "s3 rejects gcs fields",
 			raw: `{
 				"version": 1,
@@ -505,6 +598,63 @@ func TestValidateTargets(t *testing.T) {
 		},
 		Bucket:         "backups",
 		CredentialsADC: true,
+	}
+	type azureTargetArgs struct {
+		Name        string
+		Role        sharedConstants.StorageRole
+		AccountName string
+		Container   string
+		AccountKey  string
+		SASToken    string
+		DefaultCred bool
+	}
+
+	azureTarget := func(args azureTargetArgs) *AzureTarget {
+		return &AzureTarget{
+			TargetMeta: TargetMeta{
+				TargetName:     args.Name,
+				TargetRole:     args.Role,
+				TargetProvider: StorageProviderAzure,
+			},
+			AccountName:       args.AccountName,
+			Container:         args.Container,
+			AccountKey:        args.AccountKey,
+			SASToken:          args.SASToken,
+			DefaultCredential: args.DefaultCred,
+		}
+	}
+
+	type sftpTargetArgs struct {
+		Name       string
+		Role       sharedConstants.StorageRole
+		Host       string
+		Port       int
+		User       string
+		BasePath   string
+		Password   string
+		PrivateKey string
+		Passphrase string
+		KnownHosts string
+		HostKey    string
+	}
+
+	sftpTarget := func(args sftpTargetArgs) *SFTPTarget {
+		return &SFTPTarget{
+			TargetMeta: TargetMeta{
+				TargetName:     args.Name,
+				TargetRole:     args.Role,
+				TargetProvider: StorageProviderSFTP,
+			},
+			Host:                 args.Host,
+			Port:                 args.Port,
+			User:                 args.User,
+			BasePath:             args.BasePath,
+			Password:             args.Password,
+			PrivateKey:           args.PrivateKey,
+			PrivateKeyPassphrase: args.Passphrase,
+			KnownHosts:           args.KnownHosts,
+			HostKey:              args.HostKey,
+		}
 	}
 
 	tests := []struct {
@@ -793,6 +943,350 @@ func TestValidateTargets(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "azure with shared key",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+		},
+		{
+			name: "azure with sas token",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					SASToken:    "?sv=2026-02-06&ss=b&srt=sco&sp=rw",
+				}),
+			},
+		},
+		{
+			name: "azure with default credential",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					DefaultCred: true,
+				}),
+			},
+		},
+		{
+			name: "azure with two credential modes",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+					DefaultCred: true,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "azure with invalid account key",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "not base64!",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "azure with invalid account name",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "Backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "azure with invalid container name",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups--prod",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "same azure container in different accounts",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure-primary",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "accounta",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+				azureTarget(azureTargetArgs{
+					Name:        "azure-replica",
+					Role:        sharedConstants.StorageRoleReplica,
+					AccountName: "accountb",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+			wantReplicas: 1,
+		},
+		{
+			name: "same azure container in same account",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure-primary",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+				azureTarget(azureTargetArgs{
+					Name:        "azure-replica",
+					Role:        sharedConstants.StorageRoleReplica,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with password and host key",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					User:     "backup",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+			},
+		},
+		{
+			name: "sftp with inline private key",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:       "sftp",
+					Role:       sharedConstants.StorageRolePrimary,
+					Host:       "backup.example.com",
+					Port:       2222,
+					User:       "backup",
+					BasePath:   "/srv/backups",
+					PrivateKey: "key",
+					HostKey:    testSFTPHostKey,
+				}),
+			},
+		},
+		{
+			name: "same sftp host with different users",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp-primary",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					User:     "primary",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp-replica",
+					Role:     sharedConstants.StorageRoleReplica,
+					Host:     "backup.example.com",
+					User:     "replica",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+			},
+			wantReplicas: 1,
+		},
+		{
+			name: "same sftp destination",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp-primary",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					User:     "backup",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp-replica",
+					Role:     sharedConstants.StorageRoleReplica,
+					Host:     "backup.example.com",
+					User:     "backup",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with two auth modes",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:       "sftp",
+					Role:       sharedConstants.StorageRolePrimary,
+					Host:       "backup.example.com",
+					User:       "backup",
+					Password:   "secret",
+					PrivateKey: "key",
+					HostKey:    testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp without auth",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:    "sftp",
+					Role:    sharedConstants.StorageRolePrimary,
+					Host:    "backup.example.com",
+					User:    "backup",
+					HostKey: testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp passphrase with password",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:       "sftp",
+					Role:       sharedConstants.StorageRolePrimary,
+					Host:       "backup.example.com",
+					User:       "backup",
+					Password:   "secret",
+					Passphrase: "passphrase",
+					HostKey:    testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp without host key",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					User:     "backup",
+					Password: "secret",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with two host key modes",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:       "sftp",
+					Role:       sharedConstants.StorageRolePrimary,
+					Host:       "backup.example.com",
+					User:       "backup",
+					Password:   "secret",
+					KnownHosts: "known_hosts",
+					HostKey:    testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with invalid host",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "sftp://backup.example.com",
+					User:     "backup",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with invalid port",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					Port:     70000,
+					User:     "backup",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with invalid user",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					User:     "backup@example.com",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with invalid base path",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					User:     "backup",
+					BasePath: "../escape",
+					Password: "secret",
+					HostKey:  testSFTPHostKey,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "sftp with host certificate",
+			targets: []StorageTarget{
+				sftpTarget(sftpTargetArgs{
+					Name:     "sftp",
+					Role:     sharedConstants.StorageRolePrimary,
+					Host:     "backup.example.com",
+					User:     "backup",
+					Password: "secret",
+					HostKey:  testSFTPHostCertificate,
+				}),
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, test := range tests {
@@ -916,6 +1410,113 @@ func TestValidateCredentialsFile(t *testing.T) {
 			}
 			if !test.wantWarn && len(warnings) != 0 {
 				t.Fatalf("validateCredentialsFile() warnings = %v, want none", warnings)
+			}
+		})
+	}
+}
+
+func TestValidateSFTPFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission checks are not enforced on Windows")
+	}
+
+	tests := []struct {
+		name         string
+		privateMode  os.FileMode
+		knownMode    os.FileMode
+		wantWarn     bool
+		wantErr      bool
+		missingKey   bool
+		missingHosts bool
+	}{
+		{
+			name:        "owner only",
+			privateMode: 0o600,
+			knownMode:   0o600,
+		},
+		{
+			name:        "private key group readable",
+			privateMode: 0o640,
+			knownMode:   0o600,
+			wantWarn:    true,
+		},
+		{
+			name:        "private key group writable",
+			privateMode: 0o620,
+			knownMode:   0o600,
+			wantErr:     true,
+		},
+		{
+			name:        "missing private key",
+			privateMode: 0o600,
+			knownMode:   0o600,
+			wantErr:     true,
+			missingKey:  true,
+		},
+		{
+			name:         "missing known hosts",
+			privateMode:  0o600,
+			knownMode:    0o600,
+			wantErr:      true,
+			missingHosts: true,
+		},
+		{
+			name:        "known hosts group writable",
+			privateMode: 0o600,
+			knownMode:   0o620,
+			wantErr:     true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			privateKeyPath := filepath.Join(dir, "id_ed25519")
+			knownHostsPath := filepath.Join(dir, "known_hosts")
+			if !test.missingKey {
+				if err := os.WriteFile(privateKeyPath, []byte("key"), test.privateMode); err != nil {
+					t.Fatalf("write private key: %v", err)
+				}
+				if err := os.Chmod(privateKeyPath, test.privateMode); err != nil {
+					t.Fatalf("set private key mode: %v", err)
+				}
+			}
+			if !test.missingHosts {
+				if err := os.WriteFile(knownHostsPath, []byte("host ssh-ed25519 AAAA"), test.knownMode); err != nil {
+					t.Fatalf("write known hosts: %v", err)
+				}
+				if err := os.Chmod(knownHostsPath, test.knownMode); err != nil {
+					t.Fatalf("set known hosts mode: %v", err)
+				}
+			}
+
+			target := &SFTPTarget{
+				TargetMeta: TargetMeta{
+					TargetName:     "sftp",
+					TargetRole:     sharedConstants.StorageRolePrimary,
+					TargetProvider: StorageProviderSFTP,
+				},
+				Host:           "backup.example.com",
+				User:           "backup",
+				PrivateKeyFile: privateKeyPath,
+				KnownHosts:     knownHostsPath,
+			}
+			err := target.Validate()
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("Validate() error = nil, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Validate() error = %v", err)
+			}
+			warnings := target.warningsList()
+			if test.wantWarn && len(warnings) == 0 {
+				t.Fatal("warnings = nil, want a warning")
+			}
+			if !test.wantWarn && len(warnings) != 0 {
+				t.Fatalf("warnings = %v, want none", warnings)
 			}
 		})
 	}
@@ -1085,26 +1686,6 @@ func TestBuildConfigValidatesBackupSettingsOnly(t *testing.T) {
 		Requirements: backupRequirements(),
 	}); err == nil {
 		t.Fatal("buildConfig() error = nil, want backup compression error")
-	}
-}
-
-func TestBuildConfigManifestTrust(t *testing.T) {
-	raw := validRawConfig()
-	raw.TrustedManifestSHA256 = strings.Repeat("a", 64)
-	raw.AllowUntrustedManifest = true
-
-	cfg, err := buildConfig(buildConfigArgs{
-		Raw:          raw,
-		Requirements: Requirements{},
-	})
-	if err != nil {
-		t.Fatalf("buildConfig() error = %v", err)
-	}
-	if cfg.TrustedManifestSHA256 != raw.TrustedManifestSHA256 {
-		t.Fatalf("TrustedManifestSHA256 = %q, want %q", cfg.TrustedManifestSHA256, raw.TrustedManifestSHA256)
-	}
-	if !cfg.AllowUntrustedManifest {
-		t.Fatal("AllowUntrustedManifest = false, want true")
 	}
 }
 

@@ -18,7 +18,7 @@ import (
 )
 
 func TestGCSObjectStoreContract(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
 	bucketName, err := testEnvironment.GCS.CreateBucket(ctx)
@@ -36,7 +36,7 @@ func TestGCSObjectStoreContract(t *testing.T) {
 			Body:        bytes.NewReader(data),
 			ContentType: "text/plain",
 			Metadata: map[string]string{
-				"run-id": "contract-run",
+				"run_id": "contract-run",
 			},
 		})
 		harness.RequireNoError(t, err)
@@ -44,7 +44,7 @@ func TestGCSObjectStoreContract(t *testing.T) {
 
 		attrs, err := testEnvironment.GCS.Client.Bucket(bucketName).Object("contract/object.txt").Attrs(ctx)
 		harness.RequireNoError(t, err)
-		harness.RequireValue(t, attrs.Metadata["run-id"], "contract-run")
+		harness.RequireValue(t, attrs.Metadata["run_id"], "contract-run")
 
 		get, err := store.Get(ctx, definitions.GetRequest{Key: "contract/object.txt"})
 		harness.RequireNoError(t, err)

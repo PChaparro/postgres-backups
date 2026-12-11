@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/objectstorecommon"
 )
 
 // fakeProviderError simulates an AWS SDK error that embeds request details.
@@ -78,13 +80,13 @@ func TestSanitizeErrorHidesProviderRequestDetails(t *testing.T) {
 		message: `Get "https://minio.example/backups/key?X-Amz-Signature=secret": denied`,
 	}
 
-	err := sanitizeError(sanitizeErrorArgs{
+	err := errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 		Operation: "get",
 		Subject:   "backups/key",
 		Err:       cause,
 	})
 	if err == nil {
-		t.Fatal("sanitizeError() error = nil, want an error")
+		t.Fatal("errorSanitizer.Sanitize() error = nil, want an error")
 	}
 
 	message := err.Error()
@@ -106,13 +108,13 @@ func TestSanitizeErrorHidesProviderRequestDetails(t *testing.T) {
 func TestSanitizeErrorHidesTransportURL(t *testing.T) {
 	cause := errors.New(`Get "https://minio.example/backups/key": dial tcp: connection refused`)
 
-	err := sanitizeError(sanitizeErrorArgs{
+	err := errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 		Operation: "list",
 		Subject:   "backups/",
 		Err:       cause,
 	})
 	if err == nil {
-		t.Fatal("sanitizeError() error = nil, want an error")
+		t.Fatal("errorSanitizer.Sanitize() error = nil, want an error")
 	}
 	if strings.Contains(err.Error(), "https://") {
 		t.Fatalf("sanitized error %q contains a URL", err.Error())
