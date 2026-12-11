@@ -2,7 +2,6 @@ package agex25519_test
 
 import (
 	"bytes"
-	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,7 +18,7 @@ import (
 func TestEncryptRejectsWrongAlgorithm(t *testing.T) {
 	recipient, _ := newX25519Identity(t)
 
-	_, err := agex25519.NewEncryptor().Encrypt(context.Background(), sharedDefinitions.EncryptRequest{
+	_, err := agex25519.NewEncryptor().Encrypt(t.Context(), sharedDefinitions.EncryptRequest{
 		Algorithm:   sharedConstants.EncryptionMLKEM768X25519,
 		Recipients:  []string{recipient},
 		Destination: &bytes.Buffer{},
@@ -47,7 +46,7 @@ func TestFingerprintsRejectsWrongAlgorithm(t *testing.T) {
 func TestEncryptRejectsInvalidRequests(t *testing.T) {
 	recipient, _ := newX25519Identity(t)
 
-	_, err := agex25519.NewEncryptor().Encrypt(context.Background(), sharedDefinitions.EncryptRequest{
+	_, err := agex25519.NewEncryptor().Encrypt(t.Context(), sharedDefinitions.EncryptRequest{
 		Algorithm:   sharedConstants.EncryptionX25519,
 		Recipients:  []string{recipient},
 		Destination: nil,
@@ -62,7 +61,7 @@ func TestDecryptRejectsWrongAlgorithm(t *testing.T) {
 	_, identity := newX25519Identity(t)
 	path := writeIdentity(t, identity+"\n", 0o600)
 
-	err := agex25519.NewDecryptor().Decrypt(context.Background(), sharedDefinitions.DecryptRequest{
+	err := agex25519.NewDecryptor().Decrypt(t.Context(), sharedDefinitions.DecryptRequest{
 		Algorithm:    sharedConstants.EncryptionMLKEM768X25519,
 		IdentityFile: path,
 		Source:       &bytes.Buffer{},
@@ -90,7 +89,7 @@ func TestDecryptRejectsNilStreams(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := decryptor.Decrypt(context.Background(), sharedDefinitions.DecryptRequest{
+			err := decryptor.Decrypt(t.Context(), sharedDefinitions.DecryptRequest{
 				Algorithm:    sharedConstants.EncryptionX25519,
 				IdentityFile: path,
 				Source:       test.source,

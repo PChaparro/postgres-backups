@@ -100,19 +100,17 @@ func TestWriteAtomic(t *testing.T) {
 		results := make(chan error, 8)
 
 		var wait sync.WaitGroup
-		for index := 0; index < 8; index++ {
-			wait.Add(1)
-			go func(value int) {
-				defer wait.Done()
+		for index := range 8 {
+			wait.Go(func() {
 				<-start
 				results <- WriteAtomic(WriteAtomicArgs{
 					Destination: destination,
 					Write: func(writer io.Writer) error {
-						_, err := io.WriteString(writer, string(rune('a'+value)))
+						_, err := io.WriteString(writer, string(rune('a'+index)))
 						return err
 					},
 				})
-			}(index)
+			})
 		}
 		close(start)
 		wait.Wait()

@@ -17,7 +17,7 @@ import (
 )
 
 func TestSFTPBackupRecovery(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 
 	fixture := runBackupFixture(t, ctx, backupFixtureArgs{
@@ -86,7 +86,7 @@ func TestSFTPBackupRecovery(t *testing.T) {
 }
 
 func TestSFTPMixedProviderReplication(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	t.Run("sftp primary and s3 replica", func(t *testing.T) {
@@ -151,7 +151,7 @@ func TestSFTPMixedProviderReplication(t *testing.T) {
 }
 
 func TestSFTPRetention(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	var old harness.SeedRunResult

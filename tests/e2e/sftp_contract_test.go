@@ -23,7 +23,7 @@ import (
 )
 
 func TestSFTPObjectStoreContract(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	bucketName, err := testEnvironment.SFTP.CreateBucket(ctx)
@@ -459,7 +459,7 @@ func TestSFTPObjectStoreContract(t *testing.T) {
 		})
 
 		const objectCount = 150
-		for index := 0; index < objectCount; index++ {
+		for index := range objectCount {
 			key := fmt.Sprintf("bulk/%03d", index)
 			_, err := store.Put(ctx, definitions.PutRequest{
 				Key:  key,

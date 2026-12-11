@@ -17,7 +17,7 @@ import (
 )
 
 func TestGCSBackupRecovery(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 
 	fixture := runBackupFixture(t, ctx, backupFixtureArgs{
@@ -86,7 +86,7 @@ func TestGCSBackupRecovery(t *testing.T) {
 }
 
 func TestGCSMixedProviderReplication(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	t.Run("gcs primary and s3 replica", func(t *testing.T) {
@@ -151,7 +151,7 @@ func TestGCSMixedProviderReplication(t *testing.T) {
 }
 
 func TestGCSRetention(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	var old harness.SeedRunResult

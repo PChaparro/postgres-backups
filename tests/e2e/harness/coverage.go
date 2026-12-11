@@ -6,10 +6,11 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -78,11 +79,7 @@ func mergeCoverageProfiles(args mergeCoverageProfilesArgs) error {
 		}
 	}
 
-	keys := make([]string, 0, len(blocks))
-	for key := range blocks {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(blocks))
 
 	var output strings.Builder
 	output.WriteString("mode: set\n")

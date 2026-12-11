@@ -4,6 +4,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -68,10 +69,7 @@ type Environment struct {
 
 // Start starts PostgreSQL, object storage, and the instrumented CLI.
 func Start(ctx context.Context, args StartArgs) (*Environment, error) {
-	version := strings.TrimSpace(args.PGVersion)
-	if version == "" {
-		version = "18"
-	}
+	version := cmp.Or(strings.TrimSpace(args.PGVersion), "18")
 	image, ok := postgresImages[version]
 	if !ok {
 		return nil, fmt.Errorf("unsupported E2E_PG_MAJOR %q: use 16, 17, or 18", version)

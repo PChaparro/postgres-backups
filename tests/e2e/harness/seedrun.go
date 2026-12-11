@@ -4,6 +4,7 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -35,10 +36,7 @@ type DumpPlaintextArgs struct {
 
 // DumpPlaintext produces a real pg_dump archive and optional globals script.
 func DumpPlaintext(ctx context.Context, args DumpPlaintextArgs) (SeedPlaintext, string, error) {
-	compression := args.Compression
-	if compression == "" {
-		compression = constants.CompressionGzip
-	}
+	compression := cmp.Or(args.Compression, constants.CompressionGzip)
 
 	dumper := postgresAdapter.NewDumper()
 	version, err := dumper.Version(ctx)
@@ -146,18 +144,12 @@ func (e *Environment) SeedRun(ctx context.Context, args SeedRunArgs) (SeedRunRes
 		return SeedRunResult{}, fmt.Errorf("seed run requires database plaintext")
 	}
 
-	compression := args.Compression
-	if compression == "" {
-		compression = constants.CompressionGzip
-	}
+	compression := cmp.Or(args.Compression, constants.CompressionGzip)
 	createdAt := args.CreatedAt.UTC()
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
 	}
-	version := args.PGDumpVersion
-	if version == "" {
-		version = "pg_dump (PostgreSQL) 18"
-	}
+	version := cmp.Or(args.PGDumpVersion, "pg_dump (PostgreSQL) 18")
 
 	runID := args.RunID
 	if runID == "" {

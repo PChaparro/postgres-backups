@@ -1,6 +1,7 @@
 package gcs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -110,10 +111,7 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 	}
 
 	writer := s.client.Bucket(s.bucket).Object(request.Key).NewWriter(ctx)
-	writer.ContentType = request.ContentType
-	if writer.ContentType == "" {
-		writer.ContentType = objectstorecommon.DefaultContentType
-	}
+	writer.ContentType = cmp.Or(request.ContentType, objectstorecommon.DefaultContentType)
 	writer.Metadata = request.Metadata
 
 	body := objectstorecommon.NewCountingReader(ctx, request.Body)
@@ -209,10 +207,7 @@ func (s *Store) List(ctx context.Context, request definitions.ListRequest) (defi
 		query.StartOffset = request.StartAfter
 	}
 
-	pageSize := int(request.MaxKeys)
-	if pageSize == 0 {
-		pageSize = objectstorecommon.DefaultPageSize
-	}
+	pageSize := cmp.Or(int(request.MaxKeys), objectstorecommon.DefaultPageSize)
 	pager := iterator.NewPager(s.client.Bucket(s.bucket).Objects(ctx, query), pageSize, request.Token)
 
 	var attrs []*storage.ObjectAttrs
@@ -270,8 +265,8 @@ func isNotFound(err error) bool {
 
 // gcsHTTPStatus exposes the provider HTTP status when present.
 func gcsHTTPStatus(err error) int {
-	var apiError *googleapi.Error
-	if !errors.As(err, &apiError) {
+	apiError, ok := errors.AsType[*googleapi.Error](err)
+	if !ok {
 		return 0
 	}
 

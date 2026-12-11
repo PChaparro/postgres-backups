@@ -3,6 +3,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -150,10 +151,7 @@ func (s *GCSStorage) Store(ctx context.Context, bucket string) (*storageGCS.Stor
 
 // Target builds one storage target pointing at this container.
 func (s *GCSStorage) Target(args TargetArgs) config.StorageTarget {
-	endpoint := args.Endpoint
-	if endpoint == "" {
-		endpoint = s.Endpoint
-	}
+	endpoint := cmp.Or(args.Endpoint, s.Endpoint)
 	return &config.GCSTarget{
 		TargetMeta: config.TargetMeta{
 			TargetName:     args.Name,

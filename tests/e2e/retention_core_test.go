@@ -13,7 +13,7 @@ import (
 )
 
 func TestRetentionCore(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	for _, algorithm := range constants.AllEncryptionAlgorithms {

@@ -12,7 +12,7 @@ import (
 )
 
 func TestRestoreCore(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 
 	for _, algorithm := range constants.AllEncryptionAlgorithms {

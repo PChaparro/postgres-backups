@@ -4,6 +4,7 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,10 +138,7 @@ type TargetArgs struct {
 
 // Target builds one storage target pointing at this container.
 func (s *Storage) Target(args TargetArgs) config.StorageTarget {
-	endpoint := args.Endpoint
-	if endpoint == "" {
-		endpoint = s.Endpoint
-	}
+	endpoint := cmp.Or(args.Endpoint, s.Endpoint)
 	return &config.S3Target{
 		TargetMeta: config.TargetMeta{
 			TargetName:     args.Name,
@@ -294,9 +292,6 @@ func (b *Bucket) ObjectExists(ctx context.Context, args ObjectArgs) (bool, error
 }
 
 func isNotFound(err error) bool {
-	var responseError *smithyhttp.ResponseError
-	if errors.As(err, &responseError) {
-		return responseError.HTTPStatusCode() == http.StatusNotFound
-	}
-	return false
+	responseError, ok := errors.AsType[*smithyhttp.ResponseError](err)
+	return ok && responseError.HTTPStatusCode() == http.StatusNotFound
 }
