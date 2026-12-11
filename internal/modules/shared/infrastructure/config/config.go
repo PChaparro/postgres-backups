@@ -3,6 +3,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,12 +39,16 @@ const (
 
 	// StorageProviderGCS identifies a Google Cloud Storage target.
 	StorageProviderGCS StorageProvider = "gcs"
+
+	// StorageProviderAzure identifies an Azure Blob Storage target.
+	StorageProviderAzure StorageProvider = "azure"
 )
 
 // AllStorageProviders lists every supported storage provider.
 var AllStorageProviders = []StorageProvider{
 	StorageProviderS3,
 	StorageProviderGCS,
+	StorageProviderAzure,
 }
 
 // StorageTarget describes one storage destination.
@@ -218,6 +223,135 @@ func (target *GCSTarget) warningsList() []string {
 	return slices.Clone(target.warnings)
 }
 
+// AzureTarget describes an Azure Blob Storage destination.
+type AzureTarget struct {
+	TargetMeta
+	AccountName       string `json:"account_name"`
+	Container         string `json:"container"`
+	BlobEndpoint      string `json:"blob_endpoint"`
+	AccountKey        string `json:"account_key"`
+	SASToken          string `json:"sas_token"`
+	DefaultCredential bool   `json:"default_credential"`
+}
+
+// Endpoint returns the Azure Blob service endpoint, deriving the public
+// endpoint from the account name when no override is configured.
+func (target *AzureTarget) Endpoint() string {
+	if raw := strings.TrimSpace(target.BlobEndpoint); raw != "" {
+		return raw
+	}
+	account := strings.TrimSpace(target.AccountName)
+	if account == "" {
+		return ""
+	}
+
+	return "https://" + account + ".blob.core.windows.net"
+}
+
+// Location returns the normalized effective Azure destination. Container names
+// are unique only within one storage account, so the account is part of the
+// identity.
+func (target *AzureTarget) Location() string {
+	scope := strings.TrimSpace(target.AccountName) + "/" + strings.TrimSpace(target.Container)
+
+	return storageLocation(target.Provider(), target.Endpoint(), scope, target.Prefix())
+}
+
+// Validate checks the Azure target configuration.
+func (target *AzureTarget) Validate() error {
+	if err := validateTargetMeta(target.TargetMeta); err != nil {
+		return err
+	}
+	name := target.Name()
+	target.AccountName = strings.TrimSpace(target.AccountName)
+	target.Container = strings.TrimSpace(target.Container)
+	target.BlobEndpoint = strings.TrimSpace(target.BlobEndpoint)
+	target.AccountKey = strings.TrimSpace(target.AccountKey)
+	target.SASToken = strings.TrimPrefix(strings.TrimSpace(target.SASToken), "?")
+
+	if !validAzureAccountName(target.AccountName) {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q account_name must be 3-24 lowercase letters or digits",
+			name,
+		)
+	}
+	if !validAzureContainerName(target.Container) {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q container must be 3-63 lowercase letters, digits, or single hyphens",
+			name,
+		)
+	}
+	if err := endpoint.ValidateServiceURL(target.BlobEndpoint); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q blob_endpoint %w", name, err)
+	}
+
+	modes := 0
+	if target.AccountKey != "" {
+		modes++
+	}
+	if target.SASToken != "" {
+		modes++
+	}
+	if target.DefaultCredential {
+		modes++
+	}
+	if modes != 1 {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q must set exactly one of account_key, sas_token, or default_credential",
+			name,
+		)
+	}
+
+	if target.AccountKey != "" {
+		if _, err := base64.StdEncoding.DecodeString(target.AccountKey); err != nil {
+			return fmt.Errorf("STORAGE_TARGETS target %q account_key must be valid base64", name)
+		}
+	}
+	if target.SASToken != "" && strings.Contains(target.SASToken, "://") {
+		return fmt.Errorf("STORAGE_TARGETS target %q sas_token must be a SAS token, not a URL", name)
+	}
+
+	return nil
+}
+
+// validAzureAccountName reports whether value is a valid Azure storage account
+// name.
+func validAzureAccountName(value string) bool {
+	if len(value) < 3 || len(value) > 24 {
+		return false
+	}
+	for _, character := range value {
+		if (character < 'a' || character > 'z') && (character < '0' || character > '9') {
+			return false
+		}
+	}
+
+	return true
+}
+
+// validAzureContainerName reports whether value is a valid Azure container
+// name.
+func validAzureContainerName(value string) bool {
+	if len(value) < 3 || len(value) > 63 {
+		return false
+	}
+	if value[0] == '-' || value[len(value)-1] == '-' {
+		return false
+	}
+	if strings.Contains(value, "--") {
+		return false
+	}
+	for _, character := range value {
+		if (character < 'a' || character > 'z') &&
+			(character < '0' || character > '9') &&
+			character != '-' {
+			return false
+		}
+	}
+
+	return true
+}
+
 // StorageTargets is the versioned storage configuration.
 type StorageTargets struct {
 	Version int             `json:"version"`
@@ -257,6 +391,8 @@ func (targets *StorageTargets) UnmarshalJSON(data []byte) error {
 			target = &S3Target{}
 		case StorageProviderGCS:
 			target = &GCSTarget{}
+		case StorageProviderAzure:
+			target = &AzureTarget{}
 		default:
 			return fmt.Errorf("target %d has unsupported provider %q", index+1, header.Provider)
 		}
@@ -917,7 +1053,7 @@ func validateTargetMeta(meta TargetMeta) error {
 
 // storageLocation returns the normalized effective destination of a target.
 func storageLocation(provider StorageProvider, endpointValue, bucket, prefix string) string {
-	endpointValue = strings.TrimRight(strings.ToLower(strings.TrimSpace(endpointValue)), "/")
+	endpointValue = normalizeStorageEndpoint(endpointValue)
 	bucket = strings.TrimSpace(bucket)
 	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
 	if prefix == "." {
@@ -932,6 +1068,25 @@ func storageLocation(provider StorageProvider, endpointValue, bucket, prefix str
 		bucket,
 		prefix,
 	}, "\x00")
+}
+
+// normalizeStorageEndpoint lowercases the scheme and host while preserving
+// path case, which may be significant for service URLs.
+func normalizeStorageEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return strings.TrimRight(strings.ToLower(raw), "/")
+	}
+
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
+
+	return strings.TrimRight(parsed.String(), "/")
 }
 
 // validateCredentialsFile checks the permissions and content of a service

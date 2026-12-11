@@ -390,10 +390,10 @@ func (useCase *RunBackupUseCase) uploadObject(
 	args uploadObjectArgs,
 ) {
 	metadata := map[string]string{
-		"run-id":       args.RunID,
+		"run_id":       args.RunID,
 		"kind":         args.Kind,
 		"encryption":   string(args.Request.Encryption),
-		"tool-version": args.Request.ToolVersion,
+		"tool_version": args.Request.ToolVersion,
 	}
 	if args.Kind == domainManifest.ObjectKindDatabase {
 		metadata["compression"] = string(args.Request.Compression)
@@ -514,7 +514,7 @@ func (useCase *RunBackupUseCase) commitManifest(
 		Key:  args.Keys.Manifest,
 		Body: bytes.NewReader(encrypted.Bytes()),
 		Metadata: map[string]string{
-			"run-id":     args.Manifest.RunID,
+			"run_id":     args.Manifest.RunID,
 			"kind":       domainManifest.ObjectKindManifest,
 			"encryption": string(args.Manifest.Encryption),
 		},

@@ -479,7 +479,7 @@ func copyObject(args copyObjectArgs) (int64, error) {
 		Key:  args.TargetKey,
 		Body: download.Body,
 		Metadata: map[string]string{
-			"run-id": args.RunID,
+			"run_id": args.RunID,
 			"kind":   objectKind(args.SourceKey),
 		},
 	})

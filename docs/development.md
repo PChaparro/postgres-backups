@@ -6,7 +6,7 @@ This guide covers local builds, tests, formatting, linting, and container builds
 
 | Tool | Purpose |
 | --- | --- |
-| Go 1.27.4 or newer | Build and test. The version is pinned in `go.mod`. |
+| Go 1.27.5 or newer | Build and test. The version is pinned in `go.mod`. |
 | Git | Version metadata and normal development. |
 | Docker | Build the container image with `make image` and run the E2E testcontainers. |
 | golangci-lint | Run `make lint`; CI uses the same linter. |

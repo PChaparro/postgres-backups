@@ -35,6 +35,25 @@ func RequireSecure(args RequireSecureArgs) error {
 // Validate accepts only origin-style HTTP(S) endpoints. Empty values are
 // allowed because they mean the provider's default endpoint.
 func Validate(raw string) error {
+	return validateURL(validateURLArgs{Raw: raw})
+}
+
+// ValidateServiceURL accepts HTTP(S) service URLs that may include a path.
+// Empty values use the provider's default endpoint. Azure Blob Storage needs
+// the path form for emulators and private endpoints.
+func ValidateServiceURL(raw string) error {
+	return validateURL(validateURLArgs{Raw: raw, AllowPath: true})
+}
+
+// validateURLArgs holds the inputs for validateURL.
+type validateURLArgs struct {
+	Raw       string
+	AllowPath bool
+}
+
+// validateURL checks a provider endpoint, optionally allowing a path.
+func validateURL(args validateURLArgs) error {
+	raw := args.Raw
 	if raw == "" {
 		return nil
 	}
@@ -58,7 +77,7 @@ func Validate(raw string) error {
 	if parsed.Fragment != "" {
 		return errors.New("must not contain a fragment")
 	}
-	if parsed.Path != "" && parsed.Path != "/" {
+	if !args.AllowPath && parsed.Path != "" && parsed.Path != "/" {
 		return errors.New("must not contain a path")
 	}
 	if port := parsed.Port(); port != "" {

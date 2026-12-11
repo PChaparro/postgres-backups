@@ -11,18 +11,13 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/domain/definitions"
 	sharedErrors "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/errors"
+	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/objectstorecommon"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 )
 
 const (
-	// defaultContentType is used when the caller does not provide one.
-	defaultContentType = "application/octet-stream"
-
-	// defaultPageSize mirrors the default used by S3-compatible stores.
-	defaultPageSize = 1000
-
 	// storageAPIPath is the JSON API path used by the GCS client.
 	storageAPIPath = "/storage/v1/"
 )
@@ -35,6 +30,11 @@ type Store struct {
 
 var _ definitions.ObjectStore = (*Store)(nil)
 
+var errorSanitizer = objectstorecommon.ErrorSanitizer{
+	Provider: "gcs",
+	Status:   gcsHTTPStatus,
+}
+
 // NewStore builds an object store for the configured bucket. It performs no
 // network I/O when explicit credentials are used.
 func NewStore(ctx context.Context, cfg Config) (*Store, error) {
@@ -44,7 +44,7 @@ func NewStore(ctx context.Context, cfg Config) (*Store, error) {
 
 	client, err := storage.NewClient(ctx, clientOptions(cfg)...)
 	if err != nil {
-		return nil, sanitizeError(sanitizeErrorArgs{
+		return nil, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "create client",
 			Subject:   cfg.Bucket,
 			Err:       err,
@@ -112,28 +112,28 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 	writer := s.client.Bucket(s.bucket).Object(request.Key).NewWriter(ctx)
 	writer.ContentType = request.ContentType
 	if writer.ContentType == "" {
-		writer.ContentType = defaultContentType
+		writer.ContentType = objectstorecommon.DefaultContentType
 	}
 	writer.Metadata = request.Metadata
 
-	body := &countingReader{ctx: ctx, reader: request.Body}
+	body := objectstorecommon.NewCountingReader(ctx, request.Body)
 	if _, err := io.Copy(writer, body); err != nil {
 		_ = writer.CloseWithError(err)
-		return definitions.PutResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.PutResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "upload",
 			Subject:   request.Key,
 			Err:       err,
 		})
 	}
 	if err := writer.Close(); err != nil {
-		return definitions.PutResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.PutResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "upload",
 			Subject:   request.Key,
 			Err:       err,
 		})
 	}
 
-	return definitions.PutResult{Size: body.count}, nil
+	return definitions.PutResult{Size: body.Count()}, nil
 }
 
 // Get downloads one object. A missing key is reported as
@@ -151,7 +151,7 @@ func (s *Store) Get(ctx context.Context, request definitions.GetRequest) (defini
 		if isNotFound(err) {
 			return definitions.GetResult{}, fmt.Errorf("gcs: get %q: %w", request.Key, sharedErrors.ErrObjectNotFound)
 		}
-		return definitions.GetResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.GetResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "get",
 			Subject:   request.Key,
 			Err:       err,
@@ -159,10 +159,11 @@ func (s *Store) Get(ctx context.Context, request definitions.GetRequest) (defini
 	}
 
 	return definitions.GetResult{
-		Body: &sanitizedBody{
-			body: reader,
-			key:  request.Key,
-		},
+		Body: objectstorecommon.NewSanitizedBody(objectstorecommon.SanitizedBodyArgs{
+			Body:      reader,
+			Key:       request.Key,
+			Sanitizer: errorSanitizer,
+		}),
 		Size: reader.Attrs.Size,
 	}, nil
 }
@@ -182,7 +183,7 @@ func (s *Store) Stat(ctx context.Context, request definitions.StatRequest) (defi
 		if isNotFound(err) {
 			return definitions.StatResult{}, fmt.Errorf("gcs: stat %q: %w", request.Key, sharedErrors.ErrObjectNotFound)
 		}
-		return definitions.StatResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.StatResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "stat",
 			Subject:   request.Key,
 			Err:       err,
@@ -210,14 +211,14 @@ func (s *Store) List(ctx context.Context, request definitions.ListRequest) (defi
 
 	pageSize := int(request.MaxKeys)
 	if pageSize == 0 {
-		pageSize = defaultPageSize
+		pageSize = objectstorecommon.DefaultPageSize
 	}
 	pager := iterator.NewPager(s.client.Bucket(s.bucket).Objects(ctx, query), pageSize, request.Token)
 
 	var attrs []*storage.ObjectAttrs
 	nextToken, err := pager.NextPage(&attrs)
 	if err != nil {
-		return definitions.ListResult{}, sanitizeError(sanitizeErrorArgs{
+		return definitions.ListResult{}, errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "list",
 			Subject:   request.Prefix,
 			Err:       err,
@@ -252,7 +253,7 @@ func (s *Store) Delete(ctx context.Context, request definitions.DeleteRequest) e
 
 	err := s.client.Bucket(s.bucket).Object(request.Key).Delete(ctx)
 	if err != nil && !isNotFound(err) {
-		return sanitizeError(sanitizeErrorArgs{
+		return errorSanitizer.Sanitize(objectstorecommon.SanitizeErrorArgs{
 			Operation: "delete",
 			Subject:   request.Key,
 			Err:       err,
@@ -264,99 +265,15 @@ func (s *Store) Delete(ctx context.Context, request definitions.DeleteRequest) e
 
 // isNotFound reports whether err represents a missing GCS object.
 func isNotFound(err error) bool {
-	if errors.Is(err, storage.ErrObjectNotExist) {
-		return true
-	}
+	return errors.Is(err, storage.ErrObjectNotExist) || gcsHTTPStatus(err) == 404
+}
 
+// gcsHTTPStatus exposes the provider HTTP status when present.
+func gcsHTTPStatus(err error) int {
 	var apiError *googleapi.Error
-	return errors.As(err, &apiError) && apiError.Code == 404
-}
-
-// sanitizeErrorArgs holds the inputs for sanitizeError.
-type sanitizeErrorArgs struct {
-	Operation string
-	Subject   string
-	Err       error
-}
-
-// sanitizeError keeps operation context while hiding the provider's raw request
-// details, which may contain URLs or credentials.
-func sanitizeError(args sanitizeErrorArgs) error {
-	if args.Err == nil {
-		return nil
+	if !errors.As(err, &apiError) {
+		return 0
 	}
 
-	summary := fmt.Sprintf("gcs: %s %q failed", args.Operation, args.Subject)
-	var apiError *googleapi.Error
-	if errors.As(args.Err, &apiError) && apiError.Code > 0 {
-		summary += fmt.Sprintf(" (HTTP %d)", apiError.Code)
-	}
-
-	return &sanitizedError{message: summary, cause: args.Err}
-}
-
-// sanitizedError exposes a safe summary while preserving the original cause for
-// errors.Is and errors.As.
-type sanitizedError struct {
-	message string
-	cause   error
-}
-
-func (err *sanitizedError) Error() string {
-	return err.message
-}
-
-func (err *sanitizedError) Unwrap() error {
-	return err.cause
-}
-
-// sanitizedBody sanitizes read and close errors from a downloaded object.
-type sanitizedBody struct {
-	body io.ReadCloser
-	key  string
-}
-
-func (body *sanitizedBody) Read(data []byte) (int, error) {
-	read, err := body.body.Read(data)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return read, sanitizeError(sanitizeErrorArgs{
-			Operation: "download",
-			Subject:   body.key,
-			Err:       err,
-		})
-	}
-
-	return read, err
-}
-
-func (body *sanitizedBody) Close() error {
-	if err := body.body.Close(); err != nil {
-		return sanitizeError(sanitizeErrorArgs{
-			Operation: "close",
-			Subject:   body.key,
-			Err:       err,
-		})
-	}
-
-	return nil
-}
-
-// countingReader counts bytes read from the wrapped reader and stops once the
-// operation context is done, so buffered uploads honor cancellation.
-type countingReader struct {
-	ctx    context.Context
-	reader io.Reader
-	count  int64
-}
-
-// Read reads from the wrapped reader, adding the result to the byte count.
-func (r *countingReader) Read(buffer []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-
-	read, err := r.reader.Read(buffer)
-	r.count += int64(read)
-
-	return read, err
+	return apiError.Code
 }
