@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"log"
 	"os"
@@ -15,10 +16,7 @@ import (
 var testEnvironment *harness.Environment
 
 func TestMain(m *testing.M) {
-	pgVersion := os.Getenv("E2E_PG_MAJOR")
-	if pgVersion == "" {
-		pgVersion = "18"
-	}
+	pgVersion := cmp.Or(os.Getenv("E2E_PG_MAJOR"), "18")
 
 	startCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	var err error

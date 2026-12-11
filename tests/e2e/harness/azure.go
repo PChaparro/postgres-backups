@@ -4,6 +4,7 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -22,7 +23,6 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/sas"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/config"
 	storageAzure "github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/azure"
-	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/ptr"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 )
@@ -188,10 +188,7 @@ func (s *AzureStorage) SASStore(ctx context.Context, bucket string) (*storageAzu
 
 // Target builds one storage target pointing at this container.
 func (s *AzureStorage) Target(args TargetArgs) config.StorageTarget {
-	endpoint := args.Endpoint
-	if endpoint == "" {
-		endpoint = s.Endpoint
-	}
+	endpoint := cmp.Or(args.Endpoint, s.Endpoint)
 
 	return &config.AzureTarget{
 		TargetMeta: config.TargetMeta{
@@ -226,14 +223,14 @@ func (s *AzureStorage) Env() map[string]string {
 func (b *AzureBucket) PutObject(ctx context.Context, args PutObjectArgs) error {
 	metadata := make(map[string]*string, len(args.Metadata))
 	for key, value := range args.Metadata {
-		metadata[key] = ptr.To(value)
+		metadata[key] = new(value)
 	}
 
 	options := &blockblob.UploadBufferOptions{
 		Metadata: metadata,
 	}
 	if args.ContentType != "" {
-		options.HTTPHeaders = &blob.HTTPHeaders{BlobContentType: ptr.To(args.ContentType)}
+		options.HTTPHeaders = &blob.HTTPHeaders{BlobContentType: new(args.ContentType)}
 	}
 
 	_, err := b.client.NewBlockBlobClient(args.Key).UploadBuffer(ctx, args.Data, options)
@@ -340,6 +337,6 @@ func (b *AzureBucket) ObjectExists(ctx context.Context, args ObjectArgs) (bool, 
 }
 
 func isAzureNotFound(err error) bool {
-	var responseError *azcore.ResponseError
-	return errors.As(err, &responseError) && responseError.StatusCode == http.StatusNotFound
+	responseError, ok := errors.AsType[*azcore.ResponseError](err)
+	return ok && responseError.StatusCode == http.StatusNotFound
 }

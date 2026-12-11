@@ -17,7 +17,7 @@ import (
 )
 
 func TestAzureBackupRecovery(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 
 	fixture := runBackupFixture(t, ctx, backupFixtureArgs{
@@ -95,7 +95,7 @@ func TestAzureBackupRecovery(t *testing.T) {
 }
 
 func TestAzureMixedProviderReplication(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	t.Run("azure primary and s3 replica", func(t *testing.T) {
@@ -160,7 +160,7 @@ func TestAzureMixedProviderReplication(t *testing.T) {
 }
 
 func TestAzureRetention(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
 	defer cancel()
 
 	var old harness.SeedRunResult

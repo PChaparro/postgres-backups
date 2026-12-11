@@ -4,6 +4,7 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,10 +28,7 @@ type NewAgeCLIEncryptorArgs struct {
 
 // NewAgeCLIEncryptor builds an encryptor backed by the age CLI.
 func NewAgeCLIEncryptor(args NewAgeCLIEncryptorArgs) *AgeCLIEncryptor {
-	binary := args.Binary
-	if binary == "" {
-		binary = "age"
-	}
+	binary := cmp.Or(args.Binary, "age")
 	return &AgeCLIEncryptor{binary: binary}
 }
 

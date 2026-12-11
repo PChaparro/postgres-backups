@@ -18,7 +18,7 @@ import (
 )
 
 func TestAzureObjectStoreContract(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
 	bucketName, err := testEnvironment.Azure.CreateBucket(ctx)
@@ -148,7 +148,7 @@ func TestAzureObjectStoreContract(t *testing.T) {
 }
 
 func TestAzureObjectStoreSAS(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
 	bucketName, err := testEnvironment.Azure.CreateBucket(ctx)

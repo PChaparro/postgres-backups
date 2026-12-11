@@ -140,7 +140,7 @@ func (e *Environment) ResetTargetCluster(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range strings.Split(strings.TrimSpace(output), "\n") {
+	for name := range strings.SplitSeq(strings.TrimSpace(output), "\n") {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue

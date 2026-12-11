@@ -456,7 +456,7 @@ func (c *sftpConnection) Close() {
 
 func (s *SFTPStorage) ensureBasePath(ctx context.Context) error {
 	var lastErr error
-	for attempt := 0; attempt < sftpReadyAttempts; attempt++ {
+	for attempt := range sftpReadyAttempts {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():

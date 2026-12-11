@@ -4,11 +4,14 @@ package harness
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -30,10 +33,7 @@ type CLIResult struct {
 
 // RunCLI executes the instrumented CLI and captures its streams.
 func (e *Environment) RunCLI(ctx context.Context, args CLIArgs) (*CLIResult, error) {
-	directory := args.Dir
-	if directory == "" {
-		directory = e.TempRoot
-	}
+	directory := cmp.Or(args.Dir, e.TempRoot)
 
 	environment := map[string]string{
 		"ENVIRONMENT":              "test",
@@ -41,9 +41,7 @@ func (e *Environment) RunCLI(ctx context.Context, args CLIArgs) (*CLIResult, err
 		"GOCOVERDIR":               e.Coverage,
 		"ALLOW_INSECURE_TRANSPORT": "true",
 	}
-	for key, value := range args.Env {
-		environment[key] = value
-	}
+	maps.Copy(environment, args.Env)
 
 	command := exec.CommandContext(ctx, e.CLI, args.Args...)
 	command.Dir = directory
@@ -67,7 +65,7 @@ func (e *Environment) RunCLI(ctx context.Context, args CLIArgs) (*CLIResult, err
 
 	err := command.Wait()
 	result := &CLIResult{
-		Args:   append([]string(nil), args.Args...),
+		Args:   slices.Clone(args.Args),
 		Stdout: stdout.String(),
 		Stderr: stderr.String(),
 	}
@@ -75,8 +73,7 @@ func (e *Environment) RunCLI(ctx context.Context, args CLIArgs) (*CLIResult, err
 		return result, nil
 	}
 
-	var exitError *exec.ExitError
-	if errors.As(err, &exitError) {
+	if exitError, ok := errors.AsType[*exec.ExitError](err); ok {
 		result.ExitCode = exitError.ExitCode()
 		return result, nil
 	}

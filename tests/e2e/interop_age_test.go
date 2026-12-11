@@ -15,7 +15,7 @@ import (
 )
 
 func TestInteropAge(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 
 	for _, algorithm := range constants.AllEncryptionAlgorithms {

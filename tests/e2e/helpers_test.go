@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -71,14 +72,8 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 		_ = testEnvironment.DropDatabase(cleanupCtx, harness.DropDatabaseArgs{Name: source.Name})
 	})
 
-	provider := args.Provider
-	if provider == "" {
-		provider = config.StorageProviderS3
-	}
-	replicaProvider := args.ReplicaProvider
-	if replicaProvider == "" {
-		replicaProvider = provider
-	}
+	provider := cmp.Or(args.Provider, config.StorageProviderS3)
+	replicaProvider := cmp.Or(args.ReplicaProvider, provider)
 
 	primaryBucketName, primaryBucket := createFixtureBucket(t, ctx, provider)
 
@@ -92,7 +87,7 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 	}
 	replicaBuckets := make([]objectBucket, 0, args.ReplicaCount)
 	replicaBucketNames := make([]string, 0, args.ReplicaCount)
-	for index := 0; index < args.ReplicaCount; index++ {
+	for index := range args.ReplicaCount {
 		replicaBucketName, replicaBucket := createFixtureBucket(t, ctx, replicaProvider)
 		replicaBuckets = append(replicaBuckets, replicaBucket)
 		replicaBucketNames = append(replicaBucketNames, replicaBucketName)
@@ -152,9 +147,7 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 	if args.Compression != "" {
 		environment["COMPRESSION"] = string(args.Compression)
 	}
-	for key, value := range args.ExtraEnv {
-		environment[key] = value
-	}
+	maps.Copy(environment, args.ExtraEnv)
 
 	workDir := t.TempDir()
 	fixture := &backupFixture{

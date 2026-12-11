@@ -13,7 +13,7 @@ import (
 )
 
 func TestBackupCore(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
 
 	for _, algorithm := range constants.AllEncryptionAlgorithms {
