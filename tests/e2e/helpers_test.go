@@ -115,6 +115,8 @@ func runBackupFixture(t *testing.T, ctx context.Context, args backupFixtureArgs)
 			replicaTarget.EndpointURL = "http://127.0.0.1:1"
 		case *config.GCSTarget:
 			replicaTarget.EndpointURL = "http://127.0.0.1:1"
+		case *config.AzureTarget:
+			replicaTarget.BlobEndpoint = "http://127.0.0.1:1"
 		default:
 			t.Fatal("replica failure requires a supported replica target")
 		}
@@ -447,6 +449,10 @@ func createFixtureBucket(
 		name, err := testEnvironment.GCS.CreateBucket(ctx)
 		harness.RequireNoError(t, err)
 		return name, testEnvironment.GCS.Bucket(name)
+	case config.StorageProviderAzure:
+		name, err := testEnvironment.Azure.CreateBucket(ctx)
+		harness.RequireNoError(t, err)
+		return name, testEnvironment.Azure.Bucket(name)
 	default:
 		t.Fatalf("unsupported fixture provider %q", provider)
 		return "", nil
@@ -466,6 +472,8 @@ func fixtureTarget(
 		return testEnvironment.Storage.Target(args)
 	case config.StorageProviderGCS:
 		return testEnvironment.GCS.Target(args)
+	case config.StorageProviderAzure:
+		return testEnvironment.Azure.Target(args)
 	default:
 		t.Fatalf("unsupported fixture provider %q", provider)
 		return nil
