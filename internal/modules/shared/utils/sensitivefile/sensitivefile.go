@@ -3,6 +3,7 @@
 package sensitivefile
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,12 +37,16 @@ type Result struct {
 
 // Read opens a sensitive file once, validates the same descriptor, and returns
 // its content without exposing the path.
-func Read(args ReadArgs) (Result, error) {
+func Read(args ReadArgs) (result Result, err error) {
 	file, err := os.Open(args.Path)
 	if err != nil {
 		return Result{}, fmt.Errorf("must reference an accessible file")
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			err = errors.Join(err, errors.New("close sensitive file"))
+		}
+	}()
 
 	info, err := file.Stat()
 	if err != nil {

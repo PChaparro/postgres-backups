@@ -1168,7 +1168,7 @@ type hostKeyVerifier struct {
 
 // buildHostKeyVerifier builds the configured host key verifier and the
 // host-key algorithms that the pinned trust material can satisfy.
-func buildHostKeyVerifier(config Config) (hostKeyVerifier, error) {
+func buildHostKeyVerifier(config Config) (verifier hostKeyVerifier, err error) {
 	if config.HostKey != "" {
 		key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(config.HostKey))
 		if err != nil {
@@ -1201,10 +1201,19 @@ func buildHostKeyVerifier(config Config) (hostKeyVerifier, error) {
 		return hostKeyVerifier{}, fmt.Errorf("sftp: cannot prepare known_hosts")
 	}
 	tempPath := tempFile.Name()
-	defer os.Remove(tempPath)
+	defer func() {
+		if removeErr := os.Remove(tempPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("sftp: cannot remove known_hosts temporary file"))
+		}
+	}()
 
 	if _, err := tempFile.Write(data); err != nil {
-		_ = tempFile.Close()
+		if closeErr := tempFile.Close(); closeErr != nil {
+			return hostKeyVerifier{}, errors.Join(
+				fmt.Errorf("sftp: cannot prepare known_hosts"),
+				fmt.Errorf("sftp: cannot close known_hosts temporary file"),
+			)
+		}
 		return hostKeyVerifier{}, fmt.Errorf("sftp: cannot prepare known_hosts")
 	}
 	if err := tempFile.Close(); err != nil {
