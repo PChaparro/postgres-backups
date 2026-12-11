@@ -7,18 +7,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path"
-	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	sharedConstants "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/constants"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/endpoint"
+	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/sensitivefile"
 	"github.com/joho/godotenv"
 	"github.com/kelseyhightower/envconfig"
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -42,6 +45,9 @@ const (
 
 	// StorageProviderAzure identifies an Azure Blob Storage target.
 	StorageProviderAzure StorageProvider = "azure"
+
+	// StorageProviderSFTP identifies an SFTP target.
+	StorageProviderSFTP StorageProvider = "sftp"
 )
 
 // AllStorageProviders lists every supported storage provider.
@@ -49,6 +55,7 @@ var AllStorageProviders = []StorageProvider{
 	StorageProviderS3,
 	StorageProviderGCS,
 	StorageProviderAzure,
+	StorageProviderSFTP,
 }
 
 // StorageTarget describes one storage destination.
@@ -115,7 +122,12 @@ func (target *S3Target) Endpoint() string { return target.EndpointURL }
 
 // Location returns the normalized effective S3 destination.
 func (target *S3Target) Location() string {
-	return storageLocation(target.Provider(), target.EndpointURL, target.Bucket, target.Prefix())
+	return storageLocation(storageLocationArgs{
+		Provider: target.Provider(),
+		Endpoint: target.EndpointURL,
+		Bucket:   target.Bucket,
+		Prefix:   target.Prefix(),
+	})
 }
 
 // Validate checks the S3 target configuration.
@@ -160,7 +172,12 @@ func (target *GCSTarget) Endpoint() string { return target.EndpointURL }
 
 // Location returns the normalized effective GCS destination.
 func (target *GCSTarget) Location() string {
-	return storageLocation(target.Provider(), target.EndpointURL, target.Bucket, target.Prefix())
+	return storageLocation(storageLocationArgs{
+		Provider: target.Provider(),
+		Endpoint: target.EndpointURL,
+		Bucket:   target.Bucket,
+		Prefix:   target.Prefix(),
+	})
 }
 
 // Validate checks the GCS target configuration.
@@ -254,7 +271,12 @@ func (target *AzureTarget) Endpoint() string {
 func (target *AzureTarget) Location() string {
 	scope := strings.TrimSpace(target.AccountName) + "/" + strings.TrimSpace(target.Container)
 
-	return storageLocation(target.Provider(), target.Endpoint(), scope, target.Prefix())
+	return storageLocation(storageLocationArgs{
+		Provider: target.Provider(),
+		Endpoint: target.Endpoint(),
+		Bucket:   scope,
+		Prefix:   target.Prefix(),
+	})
 }
 
 // Validate checks the Azure target configuration.
@@ -309,6 +331,256 @@ func (target *AzureTarget) Validate() error {
 	}
 	if target.SASToken != "" && strings.Contains(target.SASToken, "://") {
 		return fmt.Errorf("STORAGE_TARGETS target %q sas_token must be a SAS token, not a URL", name)
+	}
+
+	return nil
+}
+
+// SFTPTarget describes an SFTP destination.
+type SFTPTarget struct {
+	TargetMeta
+	Host                 string `json:"host"`
+	Port                 int    `json:"port"`
+	User                 string `json:"user"`
+	BasePath             string `json:"base_path"`
+	Password             string `json:"password"`
+	PrivateKey           string `json:"private_key"`
+	PrivateKeyFile       string `json:"private_key_file"`
+	PrivateKeyPassphrase string `json:"private_key_passphrase"`
+	KnownHosts           string `json:"known_hosts"`
+	HostKey              string `json:"host_key"`
+
+	warnings []string
+}
+
+// Endpoint returns the SFTP endpoint for diagnostics.
+func (target *SFTPTarget) Endpoint() string {
+	port := target.Port
+	if port == 0 {
+		port = 22
+	}
+
+	return "sftp://" + net.JoinHostPort(target.Host, strconv.Itoa(port))
+}
+
+// Location returns the normalized effective SFTP destination. The SSH user and
+// base path are part of the identity because the same host can expose different
+// filesystems to different accounts.
+func (target *SFTPTarget) Location() string {
+	scope := target.User + "@" + target.BasePath
+
+	return storageLocation(storageLocationArgs{
+		Provider: target.Provider(),
+		Endpoint: target.Endpoint(),
+		Bucket:   scope,
+		Prefix:   target.Prefix(),
+	})
+}
+
+// Validate checks the SFTP target configuration.
+func (target *SFTPTarget) Validate() error {
+	target.warnings = nil
+	if err := validateTargetMeta(target.TargetMeta); err != nil {
+		return err
+	}
+
+	name := target.Name()
+	target.Host = strings.TrimSpace(target.Host)
+	target.User = strings.TrimSpace(target.User)
+	target.BasePath = strings.TrimSpace(target.BasePath)
+	target.PrivateKey = strings.TrimSpace(target.PrivateKey)
+	target.PrivateKeyFile = strings.TrimSpace(target.PrivateKeyFile)
+	target.KnownHosts = strings.TrimSpace(target.KnownHosts)
+	target.HostKey = strings.TrimSpace(target.HostKey)
+
+	host, err := normalizeSFTPHost(target.Host)
+	if err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q host %w", name, err)
+	}
+	target.Host = host
+
+	if target.Port == 0 {
+		target.Port = 22
+	}
+	if target.Port < 1 || target.Port > 65535 {
+		return fmt.Errorf("STORAGE_TARGETS target %q port must be between 1 and 65535", name)
+	}
+	if err := validateSFTPUser(target.User); err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q user %w", name, err)
+	}
+
+	basePath, err := normalizeSFTPBasePath(target.BasePath)
+	if err != nil {
+		return fmt.Errorf("STORAGE_TARGETS target %q base_path %w", name, err)
+	}
+	target.BasePath = basePath
+
+	authModes := 0
+	if target.Password != "" {
+		authModes++
+	}
+	if target.PrivateKey != "" {
+		authModes++
+	}
+	if target.PrivateKeyFile != "" {
+		authModes++
+	}
+	if authModes != 1 {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q must set exactly one of password, private_key, or private_key_file",
+			name,
+		)
+	}
+	if target.PrivateKeyPassphrase != "" && target.Password != "" {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q private_key_passphrase requires a private key",
+			name,
+		)
+	}
+	if target.PrivateKeyFile != "" {
+		result, err := sensitivefile.Read(sensitivefile.ReadArgs{
+			Path:           target.PrivateKeyFile,
+			Setting:        "private_key_file",
+			MaxSize:        maxCredentialsSize,
+			WarnIfReadable: true,
+		})
+		if err != nil {
+			return fmt.Errorf("STORAGE_TARGETS target %q private_key_file %w", name, err)
+		}
+		target.warnings = append(target.warnings, result.Warnings...)
+	}
+
+	hostKeyModes := 0
+	if target.KnownHosts != "" {
+		hostKeyModes++
+	}
+	if target.HostKey != "" {
+		hostKeyModes++
+	}
+	if hostKeyModes != 1 {
+		return fmt.Errorf(
+			"STORAGE_TARGETS target %q must set exactly one of known_hosts or host_key",
+			name,
+		)
+	}
+	if target.KnownHosts != "" {
+		if _, err := sensitivefile.Read(sensitivefile.ReadArgs{
+			Path:    target.KnownHosts,
+			Setting: "known_hosts",
+			MaxSize: maxCredentialsSize,
+		}); err != nil {
+			return fmt.Errorf("STORAGE_TARGETS target %q known_hosts %w", name, err)
+		}
+	}
+	if target.HostKey != "" {
+		if err := validateSFTPHostKey(target.HostKey); err != nil {
+			return fmt.Errorf("STORAGE_TARGETS target %q host_key %w", name, err)
+		}
+	}
+
+	return nil
+}
+
+// warningsList returns non-fatal target warnings discovered during validation.
+func (target *SFTPTarget) warningsList() []string {
+	return slices.Clone(target.warnings)
+}
+
+// normalizeSFTPHost validates an SFTP host name or IP address.
+func normalizeSFTPHost(raw string) (string, error) {
+	host := strings.TrimSpace(raw)
+	if host == "" {
+		return "", fmt.Errorf("is required")
+	}
+	if strings.Contains(host, "://") || strings.ContainsAny(host, "/\\@") {
+		return "", fmt.Errorf("must be a host name or IP address without a scheme, path, or user information")
+	}
+	if strings.ContainsAny(host, " \t\r\n\x00") {
+		return "", fmt.Errorf("must not contain whitespace or control characters")
+	}
+
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	}
+	if net.ParseIP(host) != nil {
+		return host, nil
+	}
+	if strings.HasSuffix(host, ".") {
+		host = strings.TrimSuffix(host, ".")
+	}
+	if host == "" || len(host) > 253 {
+		return "", fmt.Errorf("must be a valid host name")
+	}
+	for _, label := range strings.Split(host, ".") {
+		if label == "" || len(label) > 63 {
+			return "", fmt.Errorf("must be a valid host name")
+		}
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", fmt.Errorf("must be a valid host name")
+		}
+		for _, char := range label {
+			if (char >= 'a' && char <= 'z') ||
+				(char >= 'A' && char <= 'Z') ||
+				(char >= '0' && char <= '9') ||
+				char == '-' || char == '_' {
+				continue
+			}
+			return "", fmt.Errorf("must be a valid host name")
+		}
+	}
+
+	return host, nil
+}
+
+// validateSFTPUser checks the SSH user name.
+func validateSFTPUser(user string) error {
+	if user == "" {
+		return fmt.Errorf("is required")
+	}
+	if strings.ContainsAny(user, "/\\@") {
+		return fmt.Errorf("must not contain slashes or user information")
+	}
+	if strings.ContainsAny(user, " \t\r\n\x00") {
+		return fmt.Errorf("must not contain whitespace or control characters")
+	}
+
+	return nil
+}
+
+// normalizeSFTPBasePath validates and cleans the remote base path.
+func normalizeSFTPBasePath(raw string) (string, error) {
+	basePath := strings.TrimSpace(raw)
+	if basePath == "" {
+		return "", nil
+	}
+	if strings.ContainsRune(basePath, 0) || strings.ContainsRune(basePath, '\\') {
+		return "", fmt.Errorf("must not contain NUL or backslashes")
+	}
+	for _, segment := range strings.Split(basePath, "/") {
+		if segment == ".." {
+			return "", fmt.Errorf("must not contain parent-directory segments")
+		}
+	}
+
+	cleaned := path.Clean(basePath)
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("must stay within the configured directory")
+	}
+	if cleaned == "." {
+		return "", nil
+	}
+
+	return cleaned, nil
+}
+
+// validateSFTPHostKey checks a plain SSH host public key.
+func validateSFTPHostKey(raw string) error {
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(raw))
+	if err != nil {
+		return fmt.Errorf("must be a valid SSH public key")
+	}
+	if _, ok := key.(*ssh.Certificate); ok {
+		return fmt.Errorf("must be a host public key, not a certificate")
 	}
 
 	return nil
@@ -393,6 +665,8 @@ func (targets *StorageTargets) UnmarshalJSON(data []byte) error {
 			target = &GCSTarget{}
 		case StorageProviderAzure:
 			target = &AzureTarget{}
+		case StorageProviderSFTP:
+			target = &SFTPTarget{}
 		default:
 			return fmt.Errorf("target %d has unsupported provider %q", index+1, header.Provider)
 		}
@@ -1051,11 +1325,19 @@ func validateTargetMeta(meta TargetMeta) error {
 	return nil
 }
 
+// storageLocationArgs holds the inputs for storageLocation.
+type storageLocationArgs struct {
+	Provider StorageProvider
+	Endpoint string
+	Bucket   string
+	Prefix   string
+}
+
 // storageLocation returns the normalized effective destination of a target.
-func storageLocation(provider StorageProvider, endpointValue, bucket, prefix string) string {
-	endpointValue = normalizeStorageEndpoint(endpointValue)
-	bucket = strings.TrimSpace(bucket)
-	prefix = strings.Trim(strings.TrimSpace(prefix), "/")
+func storageLocation(args storageLocationArgs) string {
+	endpointValue := normalizeStorageEndpoint(args.Endpoint)
+	bucket := strings.TrimSpace(args.Bucket)
+	prefix := strings.Trim(strings.TrimSpace(args.Prefix), "/")
 	if prefix == "." {
 		prefix = ""
 	} else if prefix != "" {
@@ -1063,7 +1345,7 @@ func storageLocation(provider StorageProvider, endpointValue, bucket, prefix str
 	}
 
 	return strings.Join([]string{
-		string(provider),
+		string(args.Provider),
 		endpointValue,
 		bucket,
 		prefix,
@@ -1092,45 +1374,20 @@ func normalizeStorageEndpoint(raw string) string {
 // validateCredentialsFile checks the permissions and content of a service
 // account JSON file without exposing its path or contents.
 func validateCredentialsFile(path string) ([]string, error) {
-	info, err := os.Stat(path)
+	result, err := sensitivefile.Read(sensitivefile.ReadArgs{
+		Path:           path,
+		Setting:        "credentials_file",
+		MaxSize:        maxCredentialsSize,
+		WarnIfReadable: true,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("must reference an accessible file")
+		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("must reference a regular file")
-	}
-	if info.Size() > maxCredentialsSize {
-		return nil, fmt.Errorf("must not exceed %d bytes", maxCredentialsSize)
-	}
-
-	var warnings []string
-	if runtime.GOOS != "windows" {
-		permissions := info.Mode().Perm()
-		if permissions&0o400 == 0 {
-			return nil, fmt.Errorf("must be readable by the owner")
-		}
-		if permissions&0o022 != 0 {
-			return nil, fmt.Errorf("must not be writable by group or others")
-		}
-		if permissions&0o044 != 0 {
-			warnings = append(warnings,
-				"credentials_file is readable by group or others; use mode 0600 or a secret mount with restrictive permissions",
-			)
-		}
-	}
-
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("must reference a readable file")
-	}
-	if len(data) > maxCredentialsSize {
-		return nil, fmt.Errorf("must not exceed %d bytes", maxCredentialsSize)
-	}
-	if err := validateServiceAccountJSON(data); err != nil {
+	if err := validateServiceAccountJSON(result.Data); err != nil {
 		return nil, err
 	}
 
-	return warnings, nil
+	return result.Warnings, nil
 }
 
 // validateServiceAccountJSON checks the minimum fields required to use a
