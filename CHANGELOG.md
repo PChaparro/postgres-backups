@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.3.0](https://github.com/PChaparro/postgres-backups/compare/ee647220d581dab4452324de7efd3f6297f089ce..v0.3.0) - 2026-12-11
+#### Features
+- (**storage**) add Azure Blob Storage provider (#11) - ([ee64722](https://github.com/PChaparro/postgres-backups/commit/ee647220d581dab4452324de7efd3f6297f089ce)) - Pedro Chaparro
+
+- - -
+
 ## [v0.2.0](https://github.com/PChaparro/postgres-backups/compare/8f4e89f9ac2b1900403e1b5371abbccc52fa3fa0..v0.2.0) - 2026-12-10
 #### Features
 - (**storage**) add Google Cloud Storage provider (#9) - ([8f4e89f](https://github.com/PChaparro/postgres-backups/commit/8f4e89f9ac2b1900403e1b5371abbccc52fa3fa0)) - Pedro Chaparro
