@@ -2,6 +2,7 @@
 package s3
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -83,10 +84,7 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 	}
 
 	body := objectstorecommon.NewCountingReader(ctx, request.Body)
-	contentType := request.ContentType
-	if contentType == "" {
-		contentType = objectstorecommon.DefaultContentType
-	}
+	contentType := cmp.Or(request.ContentType, objectstorecommon.DefaultContentType)
 	input := &transfermanager.UploadObjectInput{
 		Bucket:      aws.String(s.bucket),
 		Key:         aws.String(request.Key),

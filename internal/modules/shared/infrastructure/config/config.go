@@ -3,8 +3,10 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -355,10 +357,7 @@ type SFTPTarget struct {
 
 // Endpoint returns the SFTP endpoint for diagnostics.
 func (target *SFTPTarget) Endpoint() string {
-	port := target.Port
-	if port == 0 {
-		port = 22
-	}
+	port := cmp.Or(target.Port, 22)
 
 	return "sftp://" + net.JoinHostPort(target.Host, strconv.Itoa(port))
 }
@@ -399,9 +398,7 @@ func (target *SFTPTarget) Validate() error {
 	}
 	target.Host = host
 
-	if target.Port == 0 {
-		target.Port = 22
-	}
+	target.Port = cmp.Or(target.Port, 22)
 	if target.Port < 1 || target.Port > 65535 {
 		return fmt.Errorf("STORAGE_TARGETS target %q port must be between 1 and 65535", name)
 	}
@@ -499,8 +496,10 @@ func normalizeSFTPHost(raw string) (string, error) {
 		return "", fmt.Errorf("must not contain whitespace or control characters")
 	}
 
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if inner, bracketed := strings.CutPrefix(host, "["); bracketed {
+		if unbracketed, closed := strings.CutSuffix(inner, "]"); closed {
+			host = unbracketed
+		}
 	}
 	if net.ParseIP(host) != nil {
 		return host, nil
@@ -511,7 +510,7 @@ func normalizeSFTPHost(raw string) (string, error) {
 	if host == "" || len(host) > 253 {
 		return "", fmt.Errorf("must be a valid host name")
 	}
-	for _, label := range strings.Split(host, ".") {
+	for label := range strings.SplitSeq(host, ".") {
 		if label == "" || len(label) > 63 {
 			return "", fmt.Errorf("must be a valid host name")
 		}
@@ -556,7 +555,7 @@ func normalizeSFTPBasePath(raw string) (string, error) {
 	if strings.ContainsRune(basePath, 0) || strings.ContainsRune(basePath, '\\') {
 		return "", fmt.Errorf("must not contain NUL or backslashes")
 	}
-	for _, segment := range strings.Split(basePath, "/") {
+	for segment := range strings.SplitSeq(basePath, "/") {
 		if segment == ".." {
 			return "", fmt.Errorf("must not contain parent-directory segments")
 		}
@@ -691,7 +690,7 @@ func (targets *StorageTargets) UnmarshalJSON(data []byte) error {
 func requireJSONEOF(decoder *json.Decoder) error {
 	var extra any
 	err := decoder.Decode(&extra)
-	if err == io.EOF {
+	if errors.Is(err, io.EOF) {
 		return nil
 	}
 	if err == nil {
@@ -811,10 +810,7 @@ func Load(args LoadArgs) (*Config, error) {
 
 // configuredEnvironment returns the validated runtime mode.
 func configuredEnvironment() (sharedConstants.Environment, error) {
-	raw := strings.TrimSpace(os.Getenv("ENVIRONMENT"))
-	if raw == "" {
-		raw = string(sharedConstants.EnvironmentDevelopment)
-	}
+	raw := cmp.Or(strings.TrimSpace(os.Getenv("ENVIRONMENT")), string(sharedConstants.EnvironmentDevelopment))
 
 	return sharedConstants.ParseEnvironment(raw)
 }
@@ -867,10 +863,7 @@ type buildConfigArgs struct {
 func buildConfig(args buildConfigArgs) (*Config, error) {
 	raw := args.Raw
 	requirements := args.Requirements
-	environmentRaw := strings.TrimSpace(raw.Environment)
-	if environmentRaw == "" {
-		environmentRaw = string(sharedConstants.EnvironmentDevelopment)
-	}
+	environmentRaw := cmp.Or(strings.TrimSpace(raw.Environment), string(sharedConstants.EnvironmentDevelopment))
 	environment, err := sharedConstants.ParseEnvironment(environmentRaw)
 	if err != nil {
 		return nil, fmt.Errorf("ENVIRONMENT: %w", err)
@@ -1160,10 +1153,7 @@ func normalizedDatabaseTarget(raw string) (string, error) {
 	if host == "" {
 		return "", fmt.Errorf("must include a host")
 	}
-	port := parsed.Port()
-	if port == "" {
-		port = "5432"
-	}
+	port := cmp.Or(parsed.Port(), "5432")
 	database := strings.Trim(parsed.Path, "/")
 	if database == "" {
 		return "", fmt.Errorf("must include a database name")
@@ -1447,7 +1437,7 @@ func validatePrefix(raw string) error {
 		return fmt.Errorf("must not contain backslashes")
 	}
 
-	for _, segment := range strings.Split(prefix, "/") {
+	for segment := range strings.SplitSeq(prefix, "/") {
 		if segment == ".." {
 			return fmt.Errorf("must not contain parent-directory segments")
 		}

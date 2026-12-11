@@ -2,6 +2,7 @@
 package azure
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,7 +19,6 @@ import (
 	sharedErrors "github.com/PChaparro/postgres-backups/internal/modules/shared/domain/errors"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/infrastructure/implementations/objectstorecommon"
 	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/endpoint"
-	"github.com/PChaparro/postgres-backups/internal/modules/shared/utils/ptr"
 )
 
 const (
@@ -161,14 +161,11 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 		return definitions.PutResult{}, errors.New("azure: object body is required")
 	}
 
-	contentType := request.ContentType
-	if contentType == "" {
-		contentType = objectstorecommon.DefaultContentType
-	}
+	contentType := cmp.Or(request.ContentType, objectstorecommon.DefaultContentType)
 
 	metadata := make(map[string]*string, len(request.Metadata))
 	for key, value := range request.Metadata {
-		metadata[key] = ptr.To(value)
+		metadata[key] = new(value)
 	}
 
 	body := objectstorecommon.NewCountingReader(ctx, request.Body)
@@ -177,7 +174,7 @@ func (s *Store) Put(ctx context.Context, request definitions.PutRequest) (defini
 		NewContainerClient(s.container).
 		NewBlockBlobClient(request.Key).
 		UploadStream(ctx, body, &blockblob.UploadStreamOptions{
-			HTTPHeaders: &blob.HTTPHeaders{BlobContentType: ptr.To(contentType)},
+			HTTPHeaders: &blob.HTTPHeaders{BlobContentType: new(contentType)},
 			Metadata:    metadata,
 		})
 	if err != nil {
@@ -279,18 +276,18 @@ func (s *Store) List(ctx context.Context, request definitions.ListRequest) (defi
 		Include: container.ListBlobsInclude{Metadata: true},
 	}
 	if request.Prefix != "" {
-		options.Prefix = ptr.To(request.Prefix)
+		options.Prefix = new(request.Prefix)
 	}
 	if request.Token != "" {
-		options.Marker = ptr.To(request.Token)
+		options.Marker = new(request.Token)
 	} else if request.StartAfter != "" {
 		// StartFrom is inclusive, so the exact key is skipped below.
-		options.StartFrom = ptr.To(request.StartAfter)
+		options.StartFrom = new(request.StartAfter)
 	}
 	if request.MaxKeys > 0 {
-		options.MaxResults = ptr.To(request.MaxKeys)
+		options.MaxResults = new(request.MaxKeys)
 	} else {
-		options.MaxResults = ptr.To(int32(objectstorecommon.DefaultPageSize))
+		options.MaxResults = new(int32(objectstorecommon.DefaultPageSize))
 	}
 
 	page, err := s.client.
@@ -391,8 +388,8 @@ func isNotFound(err error) bool {
 
 // azureHTTPStatus exposes the provider HTTP status when present.
 func azureHTTPStatus(err error) int {
-	var responseError *azcore.ResponseError
-	if !errors.As(err, &responseError) {
+	responseError, ok := errors.AsType[*azcore.ResponseError](err)
+	if !ok {
 		return 0
 	}
 

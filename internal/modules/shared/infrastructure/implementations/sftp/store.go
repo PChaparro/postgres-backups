@@ -2,6 +2,7 @@
 package sftp
 
 import (
+	"cmp"
 	"container/heap"
 	"context"
 	"crypto/rand"
@@ -57,13 +58,15 @@ type Config struct {
 }
 
 // Store stores objects on an SFTP server.
+//
+// A Store must be built by NewStore; its closeValue field is a function value
+// and the zero value is not usable with Close.
 type Store struct {
 	client     *sftp.Client
 	sshClient  *ssh.Client
 	basePath   string
-	done       chan struct{}
-	closeOnce  sync.Once
-	closeError error
+	stopWatch  func() bool
+	closeValue func() error
 }
 
 // NewStore validates the configuration and opens an SFTP connection.
@@ -84,10 +87,7 @@ func NewStore(ctx context.Context, config Config) (*Store, error) {
 		return nil, err
 	}
 
-	port := config.Port
-	if port == 0 {
-		port = defaultSFTPPort
-	}
+	port := cmp.Or(config.Port, defaultSFTPPort)
 	address := net.JoinHostPort(strings.TrimSpace(config.Host), strconv.Itoa(port))
 
 	clientConfig := &ssh.ClientConfig{
@@ -115,17 +115,12 @@ func NewStore(ctx context.Context, config Config) (*Store, error) {
 		})
 	}
 
-	handshakeDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = connection.Close()
-		case <-handshakeDone:
-		}
-	}()
+	stopHandshake := context.AfterFunc(ctx, func() {
+		_ = connection.Close()
+	})
 
 	sshConnection, channels, requests, err := ssh.NewClientConn(connection, address, clientConfig)
-	close(handshakeDone)
+	stopHandshake()
 	if err != nil {
 		_ = connection.Close()
 
@@ -146,15 +141,10 @@ func NewStore(ctx context.Context, config Config) (*Store, error) {
 	}
 
 	sshClient := ssh.NewClient(sshConnection, channels, requests)
-	initDone := make(chan struct{})
-	defer close(initDone)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = sshClient.Close()
-		case <-initDone:
-		}
-	}()
+	stopInit := context.AfterFunc(ctx, func() {
+		_ = sshClient.Close()
+	})
+	defer stopInit()
 
 	sftpClient, err := sftp.NewClient(sshClient)
 	if err != nil {
@@ -167,10 +157,7 @@ func NewStore(ctx context.Context, config Config) (*Store, error) {
 		})
 	}
 
-	lookupPath := strings.TrimSpace(config.BasePath)
-	if lookupPath == "" {
-		lookupPath = "."
-	}
+	lookupPath := cmp.Or(strings.TrimSpace(config.BasePath), ".")
 	basePath, err := sftpClient.RealPath(lookupPath)
 	if err != nil {
 		_ = sftpClient.Close()
@@ -205,38 +192,45 @@ func NewStore(ctx context.Context, config Config) (*Store, error) {
 		client:    sftpClient,
 		sshClient: sshClient,
 		basePath:  basePath,
-		done:      make(chan struct{}),
 	}
-	go store.watchContext(ctx)
+	store.closeValue = sync.OnceValue(store.closeConnections)
+	store.stopWatch = context.AfterFunc(ctx, func() {
+		_ = store.Close()
+	})
 
 	return store, nil
 }
 
 // Close closes the SFTP and SSH connections.
 func (store *Store) Close() error {
-	store.closeOnce.Do(func() {
-		close(store.done)
-		if store.client != nil {
-			if err := store.client.Close(); err != nil {
-				store.closeError = store.sanitize(sanitizeArgs{
-					Operation: "close",
-					Subject:   "connection",
-					Err:       err,
-				})
-			}
-		}
-		if store.sshClient != nil {
-			if err := store.sshClient.Close(); err != nil && store.closeError == nil {
-				store.closeError = store.sanitize(sanitizeArgs{
-					Operation: "close",
-					Subject:   "connection",
-					Err:       err,
-				})
-			}
-		}
-	})
+	return store.closeValue()
+}
 
-	return store.closeError
+// closeConnections stops the context watcher and closes both connections,
+// reporting the first sanitized close error.
+func (store *Store) closeConnections() error {
+	store.stopWatch()
+	var closeErr error
+	if store.client != nil {
+		if err := store.client.Close(); err != nil {
+			closeErr = store.sanitize(sanitizeArgs{
+				Operation: "close",
+				Subject:   "connection",
+				Err:       err,
+			})
+		}
+	}
+	if store.sshClient != nil {
+		if err := store.sshClient.Close(); err != nil && closeErr == nil {
+			closeErr = store.sanitize(sanitizeArgs{
+				Operation: "close",
+				Subject:   "connection",
+				Err:       err,
+			})
+		}
+	}
+
+	return closeErr
 }
 
 // Put uploads one object using a temporary file and a sync before rename.
@@ -485,10 +479,7 @@ func (store *Store) List(ctx context.Context, request sharedDefinitions.ListRequ
 		return sharedDefinitions.ListResult{}, fmt.Errorf("sftp: list failed: invalid prefix: %w", err)
 	}
 
-	startAfter := request.Token
-	if startAfter == "" {
-		startAfter = request.StartAfter
-	}
+	startAfter := cmp.Or(request.Token, request.StartAfter)
 	if startAfter != "" {
 		if _, err := store.remotePath(startAfter); err != nil {
 			return sharedDefinitions.ListResult{}, fmt.Errorf("sftp: list failed: invalid start after: %w", err)
@@ -761,7 +752,7 @@ func validateListPrefix(prefix string) error {
 	if trimmed == "" {
 		return nil
 	}
-	for _, segment := range strings.Split(trimmed, "/") {
+	for segment := range strings.SplitSeq(trimmed, "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return fmt.Errorf("prefix contains an invalid path segment")
 		}
@@ -781,7 +772,7 @@ func (store *Store) remotePath(key string) (string, error) {
 	if strings.HasPrefix(key, "/") {
 		return "", fmt.Errorf("sftp: object key %q must be relative", key)
 	}
-	for _, segment := range strings.Split(key, "/") {
+	for segment := range strings.SplitSeq(key, "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return "", fmt.Errorf("sftp: object key %q contains an invalid path segment", key)
 		}
@@ -837,7 +828,7 @@ func (store *Store) ensureParent(args ensureParentArgs) error {
 	}
 
 	current := store.basePath
-	for _, segment := range strings.Split(relative, "/") {
+	for segment := range strings.SplitSeq(relative, "/") {
 		if segment == "" {
 			continue
 		}
@@ -888,11 +879,12 @@ func (store *Store) keyFromRemote(remotePath string) (string, error) {
 		return strings.TrimPrefix(remotePath, "/"), nil
 	}
 
-	if remotePath == basePath || !strings.HasPrefix(remotePath, basePath+"/") {
+	relative, ok := strings.CutPrefix(remotePath, basePath+"/")
+	if !ok {
 		return "", fmt.Errorf("sftp: listed path is outside the base path")
 	}
 
-	return strings.TrimPrefix(remotePath, basePath+"/"), nil
+	return relative, nil
 }
 
 // renameArgs holds the inputs for rename.
@@ -932,10 +924,7 @@ func (store *Store) rename(args renameArgs) error {
 // removeEmptyParents removes empty directories up to but not including the base
 // path.
 func (store *Store) removeEmptyParents(remotePath string) {
-	basePath := store.basePath
-	if basePath == "" {
-		basePath = "."
-	}
+	basePath := cmp.Or(store.basePath, ".")
 	for directory := path.Dir(remotePath); directory != basePath && directory != "." && directory != "/"; directory = path.Dir(directory) {
 		if err := store.client.RemoveDirectory(directory); err != nil {
 			return
@@ -966,15 +955,6 @@ func (store *Store) sanitize(args sanitizeArgs) error {
 		Subject:   args.Subject,
 		Err:       args.Err,
 	})
-}
-
-// watchContext closes the connection when the command context is canceled.
-func (store *Store) watchContext(ctx context.Context) {
-	select {
-	case <-ctx.Done():
-		_ = store.Close()
-	case <-store.done:
-	}
 }
 
 // contextBody stops reads after the command context is canceled.
@@ -1048,10 +1028,7 @@ func validateConfig(config Config) error {
 	if strings.TrimSpace(config.Host) == "" {
 		return fmt.Errorf("sftp: host is required")
 	}
-	port := config.Port
-	if port == 0 {
-		port = defaultSFTPPort
-	}
+	port := cmp.Or(config.Port, defaultSFTPPort)
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("sftp: port must be between 1 and 65535")
 	}
@@ -1112,7 +1089,7 @@ func normalizeBasePathE(basePath string) (string, error) {
 	if strings.ContainsRune(basePath, 0) || strings.ContainsRune(basePath, '\\') {
 		return "", fmt.Errorf("sftp: base path contains an invalid character")
 	}
-	for _, segment := range strings.Split(basePath, "/") {
+	for segment := range strings.SplitSeq(basePath, "/") {
 		if segment == ".." {
 			return "", fmt.Errorf("sftp: base path must not contain parent-directory segments")
 		}
@@ -1308,8 +1285,7 @@ func rejectCertAuthority(data []byte) error {
 
 // sftpErrorCode returns a safe SFTP status description.
 func sftpErrorCode(err error) string {
-	var status *sftp.StatusError
-	if errors.As(err, &status) {
+	if status, ok := errors.AsType[*sftp.StatusError](err); ok {
 		return status.FxCode().Error()
 	}
 	if errors.Is(err, os.ErrNotExist) {
@@ -1327,8 +1303,8 @@ type hasSFTPCodeArgs struct {
 
 // hasSFTPCode reports whether err is an SFTP status error with code.
 func hasSFTPCode(args hasSFTPCodeArgs) bool {
-	var status *sftp.StatusError
-	if !errors.As(args.Err, &status) {
+	status, ok := errors.AsType[*sftp.StatusError](args.Err)
+	if !ok {
 		return false
 	}
 
