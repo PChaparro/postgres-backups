@@ -2,7 +2,7 @@
 
 # Global build arguments
 ## Base images are pinned by digest for reproducible and multi-architecture builds.
-ARG GO_IMAGE=docker.io/library/golang:1.27-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+ARG GO_IMAGE=docker.io/library/golang:1.27-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 
 ## PG_IMAGE must match PG_MAJOR. The Makefile selects both together.
 ARG PG_IMAGE=docker.io/library/postgres:18-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
