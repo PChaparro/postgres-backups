@@ -43,12 +43,12 @@ jq -c . storage-targets.json
 | --- | --- | --- |
 | `name` | Target name used in diagnostics. | Required; must be unique. |
 | `role` | `primary` commits the run; `replica` receives a copy. | Required; must be `primary` or `replica`. Exactly one target must be `primary`. |
-| `provider` | Storage provider: `s3` or `gcs`. | Required. |
+| `provider` | Storage provider: `s3`, `gcs`, or `azure`. | Required. |
 | `prefix` | Object key prefix. Empty uses the bucket root. | Optional. Must not contain backslashes or `..` segments. |
 
-Provider-specific fields are decoded against the concrete provider type. An unknown field, or a field that belongs to another provider, is rejected instead of being silently ignored. For example, a `gcs` target with `region` fails, and an `s3` target with `credentials_adc` fails.
+Provider-specific fields are decoded against the concrete provider type. An unknown field, or a field that belongs to another provider, is rejected instead of being silently ignored. For example, a `gcs` target with `region` fails, an `s3` target with `credentials_adc` fails, and an `azure` target with `bucket` fails.
 
-Two targets must not resolve to the same effective destination. The destination is the tuple of provider, normalized endpoint, bucket, and normalized prefix. Reusing the same bucket and prefix across different providers is allowed.
+Two targets must not resolve to the same effective destination. The destination is the tuple of provider, normalized endpoint, bucket or account and container, and normalized prefix. Reusing the same bucket and prefix across different providers is allowed. Azure container names are unique per storage account, so the account name is part of the Azure destination.
 
 ## S3 targets
 
@@ -101,9 +101,38 @@ The GCS provider rejects `region`, `force_path_style`, `access_key_id`, and `sec
 }
 ```
 
+## Azure Blob Storage targets
+
+| Field | Description | Requirement |
+| --- | --- | --- |
+| `account_name` | Azure storage account name. | Required; 3 to 24 lowercase letters or digits. |
+| `container` | Blob container name. | Required; 3 to 63 lowercase letters, digits, or single hyphens. It must start and end with an alphanumeric character and must not contain `--`. |
+| `blob_endpoint` | Full Blob service URL. Empty derives `https://<account_name>.blob.core.windows.net`. | Optional. Must use `https`; `http` is rejected unless `ALLOW_INSECURE_TRANSPORT=true` or `--allow-insecure-transport` is set. Query, fragment, and user information are rejected. A path is allowed for Azurite, Azure Stack, or a private endpoint. |
+| `account_key` | Base64-encoded storage account key. | Exactly one credential mode is required. See [Azure credentials](#azure-credentials). |
+| `sas_token` | Container or account SAS token, with or without a leading `?`. | Exactly one credential mode is required. The value must not contain `://`. See [Azure credentials](#azure-credentials). |
+| `default_credential` | Use `DefaultAzureCredential` (Entra ID). | Exactly one credential mode is required; JSON boolean `true`. See [Azure credentials](#azure-credentials). |
+
+The Azure provider rejects S3 and GCS fields such as `bucket`, `region`, `force_path_style`, `access_key_id`, `secret_access_key`, `credentials_file`, `credentials_json`, and `credentials_adc`.
+
+```json
+{
+  "name": "primary",
+  "role": "primary",
+  "provider": "azure",
+  "account_name": "myaccount",
+  "container": "backups",
+  "prefix": "prod/app",
+  "account_key": "<base64-account-key>"
+}
+```
+
+For Azurite, set `blob_endpoint` to the account URL, for example `http://127.0.0.1:10000/devstoreaccount1`, and allow insecure transport only for the disposable instance.
+
 ## Credentials
 
-The `gcs` provider requires exactly one credential mode. `credentials_file` and `credentials_json` never fall back to ADC.
+The `gcs` and `azure` providers require exactly one credential mode; the modes are provider-specific.
+
+### GCS credentials
 
 | Mode | Use when | Stored secret |
 | --- | --- | --- |
@@ -111,9 +140,9 @@ The `gcs` provider requires exactly one credential mode. `credentials_file` and 
 | `credentials_json` | The platform only injects environment variables, such as Railway, Fly.io, or Heroku. | A long-lived service account key in the environment. |
 | `credentials_adc` | GKE with Workload Identity, Cloud Run, GCE, or a local `gcloud auth application-default login`. | No long-lived key on keyless platforms. |
 
-### `credentials_file`
+`credentials_file` and `credentials_json` never fall back to ADC.
 
-The file must:
+For `credentials_file`, the file must:
 
 - exist and be a regular file;
 - be no larger than 1 MiB;
@@ -123,9 +152,7 @@ The file must:
 
 Mode `0600` is recommended. A file readable by group or others is accepted with a warning because Docker and Kubernetes secret mounts often use `0444` or `0644`, but that weakens isolation. A file writable by group or others is rejected.
 
-### `credentials_json`
-
-The value is the full service account JSON document, for example:
+`credentials_json` is the full service account JSON document, for example:
 
 ```json
 {
@@ -139,8 +166,6 @@ The value is the full service account JSON document, for example:
 ```
 
 This is a long-lived service account key. Prefer `credentials_file` or `credentials_adc` when the platform supports them.
-
-### `credentials_adc`
 
 `credentials_adc: true` tells the Google client to resolve Application Default Credentials. It does not select a specific identity; it follows the standard chain:
 
@@ -156,6 +181,22 @@ On GKE, prefer Workload Identity: bind a Kubernetes service account to a Google 
 
 `STORAGE_EMULATOR_HOST` is supported only for tests. If a GCS target is present and `ENVIRONMENT != test`, the CLI rejects the variable before any storage I/O. The E2E harness uses this path with `fake-gcs-server`.
 
+### Azure credentials
+
+| Mode | Use when | Stored secret |
+| --- | --- | --- |
+| `account_key` | Any host that can inject a storage account key. | Base64 storage account key. |
+| `sas_token` | You need scoped, revocable access without sharing the account key. | A container or account SAS token. |
+| `default_credential` | Azure-hosted workloads using managed identity, workload identity, or a service principal. | No long-lived account key; the CLI uses Entra ID. |
+
+`account_key` is the standard base64 key shown in the Azure portal. The CLI validates that it is base64 without printing it. Prefer a key stored in a secret manager and rotate it regularly.
+
+`sas_token` may be a container or account SAS. Prefer a container SAS scoped to the backup container with only the permissions the CLI needs. The CLI accepts an optional leading `?` and rejects values containing `://`.
+
+`default_credential: true` uses `azidentity.NewDefaultAzureCredential`. The identity must have permission to read, write, list, and delete blobs in the container, for example the `Storage Blob Data Contributor` role. No account key is stored. The automated E2E suite validates shared key and SAS with Azurite; it does not validate `default_credential` against Entra ID.
+
+Exactly one of `account_key`, `sas_token`, or `default_credential: true` must be set. `default_credential: false` does not select a mode.
+
 ## Validation rules
 
 The CLI validates the document before creating storage clients:
@@ -164,17 +205,18 @@ The CLI validates the document before creating storage clients:
 - `targets` must be non-empty and contain exactly one `primary`.
 - Target names must be unique.
 - The effective destination must be unique.
-- `provider` must be `s3` or `gcs`.
+- `provider` must be `s3`, `gcs`, or `azure`.
 - Provider-specific fields must belong to the selected provider; unknown fields are rejected.
-- Endpoints must be origin URLs and must use HTTPS unless insecure transport is explicitly allowed.
+- S3 and GCS endpoints must be origin URLs. Azure `blob_endpoint` is a service URL and may include a path. All endpoints must use HTTPS unless insecure transport is explicitly allowed.
 - Prefixes must not contain backslashes or `..` segments.
 - GCS targets must set exactly one credential mode and pass the credential checks above.
+- Azure targets must use a valid account and container name and set exactly one credential mode. An `account_key` must be valid base64, and a `sas_token` must not contain `://`.
 
 Errors name the offending field without printing credentials, credential-file paths, or JSON documents.
 
 ## Mixed providers
 
-Each target selects its own adapter. A run can use an S3 primary with a GCS replica, or the reverse. Replication copies data objects first and the manifest last, so a partially copied run is not treated as complete.
+Each target selects its own adapter. A run can combine S3, GCS, and Azure in any primary and replica arrangement. Replication copies data objects first and the manifest last, so a partially copied run is not treated as complete.
 
 ```json
 {
@@ -199,6 +241,15 @@ Each target selects its own adapter. A run can use an S3 primary with a GCS repl
       "bucket": "backups-replica",
       "prefix": "prod/app",
       "credentials_adc": true
+    },
+    {
+      "name": "azure-replica",
+      "role": "replica",
+      "provider": "azure",
+      "account_name": "myaccount",
+      "container": "backups-replica",
+      "prefix": "prod/app",
+      "default_credential": true
     }
   ]
 }
