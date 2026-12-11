@@ -150,7 +150,10 @@ func runVerify(args runVerifyArgs) error {
 		})
 	}
 
-	store, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
+	runContext, cancel := context.WithTimeout(args.Command.Context(), cfg.RunTimeout)
+	defer cancel()
+
+	store, err := args.Dependencies.NewStore(runContext, cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -169,9 +172,6 @@ func runVerify(args runVerifyArgs) error {
 			Decryptor: decryptor,
 		}),
 	})
-
-	runContext, cancel := context.WithTimeout(args.Command.Context(), cfg.RunTimeout)
-	defer cancel()
 
 	startedAt := time.Now()
 	result, err := useCase.Execute(runContext, verifyDTO.VerifyBackupRequest{

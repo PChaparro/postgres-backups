@@ -59,6 +59,8 @@ func (e *Environment) manifestStore(
 		return e.GCS.Store(ctx, args.Bucket)
 	case config.StorageProviderAzure:
 		return e.Azure.Store(ctx, args.Bucket)
+	case config.StorageProviderSFTP:
+		return e.SFTP.Store(ctx, args.Bucket)
 	default:
 		return nil, fmt.Errorf("unsupported manifest provider %q", args.Provider)
 	}

@@ -43,12 +43,12 @@ jq -c . storage-targets.json
 | --- | --- | --- |
 | `name` | Target name used in diagnostics. | Required; must be unique. |
 | `role` | `primary` commits the run; `replica` receives a copy. | Required; must be `primary` or `replica`. Exactly one target must be `primary`. |
-| `provider` | Storage provider: `s3`, `gcs`, or `azure`. | Required. |
+| `provider` | Storage provider: `s3`, `gcs`, `azure`, or `sftp`. | Required. |
 | `prefix` | Object key prefix. Empty uses the bucket root. | Optional. Must not contain backslashes or `..` segments. |
 
-Provider-specific fields are decoded against the concrete provider type. An unknown field, or a field that belongs to another provider, is rejected instead of being silently ignored. For example, a `gcs` target with `region` fails, an `s3` target with `credentials_adc` fails, and an `azure` target with `bucket` fails.
+Provider-specific fields are decoded against the concrete provider type. An unknown field, or a field that belongs to another provider, is rejected instead of being silently ignored. For example, a `gcs` target with `region` fails, an `s3` target with `credentials_adc` fails, etc.
 
-Two targets must not resolve to the same effective destination. The destination is the tuple of provider, normalized endpoint, bucket or account and container, and normalized prefix. Reusing the same bucket and prefix across different providers is allowed. Azure container names are unique per storage account, so the account name is part of the Azure destination.
+Two targets must not resolve to the same effective destination. The destination is the tuple of provider, normalized endpoint, bucket or account and container, and normalized prefix. Reusing the same bucket and prefix across different providers is allowed. Azure container names are unique per storage account, so the account name is part of the Azure destination. For SFTP, the destination includes the host, port, SSH user, base path, and prefix.
 
 ## S3 targets
 
@@ -128,9 +128,47 @@ The Azure provider rejects S3 and GCS fields such as `bucket`, `region`, `force_
 
 For Azurite, set `blob_endpoint` to the account URL, for example `http://127.0.0.1:10000/devstoreaccount1`, and allow insecure transport only for the disposable instance.
 
+## SFTP targets
+
+| Field | Description | Requirement |
+| --- | --- | --- |
+| `host` | SFTP server host name or IP address. | Required. No scheme, path, or user information. |
+| `port` | SSH port. | Optional; default `22`; must be between `1` and `65535`. |
+| `user` | SSH user name. | Required. No slashes or `@`. |
+| `base_path` | Remote directory under which objects are stored. Empty uses the SSH user's home directory. | Optional. Must exist and be a directory. Must not contain `..` segments, backslashes, or NUL. |
+| `password` | Password authentication. | Exactly one authentication mode. Secret. |
+| `private_key` | Inline PEM private key. | Exactly one authentication mode. Secret. |
+| `private_key_file` | Path to a PEM private key file. | Exactly one authentication mode. See [SFTP credentials](#sftp-credentials). |
+| `private_key_passphrase` | Passphrase for an encrypted private key. | Optional; only with `private_key` or `private_key_file`. Secret. |
+| `known_hosts` | Path to an OpenSSH `known_hosts` file used to verify the server host key. | Exactly one host-key mode. See [SFTP host verification](#sftp-host-verification). |
+| `host_key` | Authorized-keys line with the expected server host public key. | Exactly one host-key mode. Must be a plain host key, not a certificate. |
+
+The SFTP provider rejects fields from other providers, such as `bucket`, `region`, `credentials_file`, `account_name`, or `container`. It requires exactly one authentication mode and exactly one host-key mode. There is no insecure mode and no fallback from key authentication to password authentication.
+
+The adapter resolves `base_path` at startup and fails closed if it is missing or not a directory. It creates the target prefix and run directories as needed, not `base_path` itself. `base_path` is a path boundary for the adapter, not a sandbox. Use a dedicated SSH account whose home or configured base path contains only backup data, and do not let untrusted users write to that tree. The adapter rejects symlinks and non-regular files, but a remote writer can still race path checks; server-side permissions are the real containment boundary.
+
+`List` uses literal prefix matching and global lexicographic ordering. A prefix such as `prod/a` also matches `prod/ab`; it is not a directory boundary. Continuation pages resume after the last returned key.
+
+```json
+{
+  "name": "primary",
+  "role": "primary",
+  "provider": "sftp",
+  "host": "backup.example.com",
+  "port": 22,
+  "user": "backup",
+  "base_path": "/srv/postgres-backups",
+  "prefix": "prod/app",
+  "private_key_file": "/run/secrets/sftp_key",
+  "known_hosts": "/run/secrets/known_hosts"
+}
+```
+
+`known_hosts` supports plain entries, `@revoked`, hashed host names, and `[host]:port`. The CLI rejects `@cert-authority`; host certificate authorities are not accepted in this delivery. A `host_key` must be a plain public key, not a certificate.
+
 ## Credentials
 
-The `gcs` and `azure` providers require exactly one credential mode; the modes are provider-specific.
+The `gcs`, `azure`, and `sftp` providers require exactly one authentication mode; the modes are provider-specific.
 
 ### GCS credentials
 
@@ -197,6 +235,38 @@ On GKE, prefer Workload Identity: bind a Kubernetes service account to a Google 
 
 Exactly one of `account_key`, `sas_token`, or `default_credential: true` must be set. `default_credential: false` does not select a mode.
 
+### SFTP credentials
+
+| Mode | Use when | Stored secret |
+| --- | --- | --- |
+| `password` | The server uses password authentication. | The password in `STORAGE_TARGETS`. |
+| `private_key` | The platform only injects environment variables. | The private key in `STORAGE_TARGETS`. |
+| `private_key_file` | A secret can be mounted as a file. Recommended. | A private key file. |
+
+Exactly one mode is required. `private_key_passphrase` is optional and only valid with a private key.
+
+For `private_key_file`, the file must:
+
+- exist and be a regular file;
+- be no larger than 1 MiB;
+- be readable by the owner;
+- not be writable by group or others.
+
+Mode `0600` is recommended. A file readable by group or others is accepted with a warning because secret mounts vary; a file writable by group or others is rejected.
+
+`known_hosts` is a trust file, not an authentication credential. It has the same regular-file, size, owner-readable, and not-group/other-writable checks, but group/other-readable files do not emit a warning.
+
+`password`, inline `private_key`, and `private_key_passphrase` are secrets inside `STORAGE_TARGETS`. Prefer `private_key_file` and a mounted secret when the platform supports it.
+
+### SFTP host verification
+
+Exactly one host-key mode is required:
+
+- `known_hosts`: path to an OpenSSH `known_hosts` file. The CLI reads it once, rejects `@cert-authority`, and accepts plain entries, `@revoked`, hashed host names, and `[host]:port`.
+- `host_key`: a single authorized-keys line with the expected host public key. Certificates are rejected.
+
+There is no option to skip host-key verification. `ALLOW_INSECURE_TRANSPORT` does not affect SFTP host-key verification; it only governs plain HTTP for HTTP-based providers.
+
 ## Validation rules
 
 The CLI validates the document before creating storage clients:
@@ -205,18 +275,19 @@ The CLI validates the document before creating storage clients:
 - `targets` must be non-empty and contain exactly one `primary`.
 - Target names must be unique.
 - The effective destination must be unique.
-- `provider` must be `s3`, `gcs`, or `azure`.
+- `provider` must be `s3`, `gcs`, `azure`, or `sftp`.
 - Provider-specific fields must belong to the selected provider; unknown fields are rejected.
-- S3 and GCS endpoints must be origin URLs. Azure `blob_endpoint` is a service URL and may include a path. All endpoints must use HTTPS unless insecure transport is explicitly allowed.
+- S3 and GCS endpoints must be origin URLs. Azure `blob_endpoint` is a service URL and may include a path. All HTTP endpoints must use HTTPS unless insecure transport is explicitly allowed. SFTP uses `host` and `port`; its `Endpoint()` value is diagnostic and is not an HTTP endpoint.
 - Prefixes must not contain backslashes or `..` segments.
 - GCS targets must set exactly one credential mode and pass the credential checks above.
 - Azure targets must use a valid account and container name and set exactly one credential mode. An `account_key` must be valid base64, and a `sas_token` must not contain `://`.
+- SFTP targets must use a valid host, port, SSH user, and base path, set exactly one authentication mode and exactly one host-key mode, and pass the sensitive-file checks. `host_key` must be a plain public key, not a certificate, and `known_hosts` must not contain `@cert-authority`.
 
 Errors name the offending field without printing credentials, credential-file paths, or JSON documents.
 
 ## Mixed providers
 
-Each target selects its own adapter. A run can combine S3, GCS, and Azure in any primary and replica arrangement. Replication copies data objects first and the manifest last, so a partially copied run is not treated as complete.
+Each target selects its own adapter. A run can combine S3, GCS, Azure, and SFTP in any primary and replica arrangement. Replication copies data objects first and the manifest last, so a partially copied run is not treated as complete.
 
 ```json
 {
@@ -250,6 +321,17 @@ Each target selects its own adapter. A run can combine S3, GCS, and Azure in any
       "container": "backups-replica",
       "prefix": "prod/app",
       "default_credential": true
+    },
+    {
+      "name": "sftp-replica",
+      "role": "replica",
+      "provider": "sftp",
+      "host": "backup.example.com",
+      "user": "backup",
+      "base_path": "/srv/postgres-backups",
+      "prefix": "prod/app",
+      "private_key_file": "/run/secrets/sftp_key",
+      "known_hosts": "/run/secrets/known_hosts"
     }
   ]
 }
@@ -257,11 +339,13 @@ Each target selects its own adapter. A run can combine S3, GCS, and Azure in any
 
 ## Security
 
-- Treat `STORAGE_TARGETS` as a secret when it contains access keys or inline service account JSON. Do not commit it, paste it into issues, or pass it on the command line.
-- Scope credentials to the bucket and prefix. Do not use account-wide or administrative keys.
+- Treat `STORAGE_TARGETS` as a secret when it contains access keys, inline service account JSON, SFTP passwords, or inline private keys. Do not commit it, paste it into issues, or pass it on the command line.
+- Scope credentials to the bucket, container, base path, or prefix. Do not use account-wide or administrative keys.
 - Use HTTPS endpoints. Plain HTTP is only acceptable for a disposable local instance.
-- Protect credential files with mode `0600` and mount them read-only where possible.
+- Protect credential and key files with mode `0600` and mount them read-only where possible.
 - Prefer `credentials_adc` on GCP or `credentials_file` elsewhere. `credentials_json` is a long-lived key stored in an environment variable.
+- For SFTP, prefer a mounted `private_key_file` over a password or inline key, use a dedicated SSH account, and pin the server host key with `known_hosts` or `host_key`. Host certificate authorities (`@cert-authority`) are not accepted.
+- `base_path` is not a sandbox; server-side permissions must prevent untrusted writers from modifying the backup tree.
 - Client-side encryption remains mandatory. Provider-side encryption is defense in depth and does not replace it.
 
 See [storage providers](providers/README.md) for the validation matrix, provider limitations, and security warnings. See [adding a storage provider](guides/adding-storage-provider.md) when extending the schema.

@@ -377,6 +377,8 @@ func (e *Environment) seedBucket(args SeedRunArgs) (objectPutter, error) {
 		return e.GCS.Bucket(args.Bucket), nil
 	case config.StorageProviderAzure:
 		return e.Azure.Bucket(args.Bucket), nil
+	case config.StorageProviderSFTP:
+		return e.SFTP.Bucket(args.Bucket), nil
 	default:
 		return nil, fmt.Errorf("unsupported seed provider %q", args.Provider)
 	}

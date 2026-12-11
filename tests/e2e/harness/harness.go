@@ -63,6 +63,7 @@ type Environment struct {
 	Storage   *Storage
 	GCS       *GCSStorage
 	Azure     *AzureStorage
+	SFTP      *SFTPStorage
 }
 
 // Start starts PostgreSQL, object storage, and the instrumented CLI.
@@ -155,6 +156,12 @@ func Start(ctx context.Context, args StartArgs) (*Environment, error) {
 		return nil, fmt.Errorf("start Azure storage: %w", err)
 	}
 
+	env.SFTP, err = startSFTPStorage(ctx)
+	if err != nil {
+		env.Close(ctx)
+		return nil, fmt.Errorf("start SFTP storage: %w", err)
+	}
+
 	if err := env.ensureSourceRoles(ctx); err != nil {
 		env.Close(ctx)
 		return nil, fmt.Errorf("create source roles: %w", err)
@@ -179,6 +186,9 @@ func (e *Environment) Close(ctx context.Context) {
 	}
 	if e.Azure != nil && e.Azure.Container != nil {
 		_ = e.Azure.Container.Terminate(ctx)
+	}
+	if e.SFTP != nil {
+		e.SFTP.Close(ctx)
 	}
 	if e.Target != nil && e.Target.Container != nil {
 		_ = e.Target.Container.Terminate(ctx)

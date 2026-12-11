@@ -113,7 +113,10 @@ func runBackup(args runBackupArgs) error {
 		})
 	}
 
-	store, err := args.Dependencies.NewStore(args.Command.Context(), cfg.Primary)
+	runContext, cancel := context.WithTimeout(args.Command.Context(), cfg.RunTimeout)
+	defer cancel()
+
+	store, err := args.Dependencies.NewStore(runContext, cfg.Primary)
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
@@ -123,7 +126,7 @@ func runBackup(args runBackupArgs) error {
 
 	replicas := make([]backupUseCases.ReplicaTarget, 0, len(cfg.Replicas))
 	for _, target := range cfg.Replicas {
-		replicaStore, err := args.Dependencies.NewStore(args.Command.Context(), target)
+		replicaStore, err := args.Dependencies.NewStore(runContext, target)
 		if err != nil {
 			return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 				Code: 1,
@@ -143,9 +146,6 @@ func runBackup(args runBackupArgs) error {
 		Store:     store,
 		Replicas:  replicas,
 	})
-
-	runContext, cancel := context.WithTimeout(args.Command.Context(), cfg.RunTimeout)
-	defer cancel()
 
 	startedAt := time.Now()
 	result, err := useCase.Execute(runContext, backupDTO.RunBackupRequest{
