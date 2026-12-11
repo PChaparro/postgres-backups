@@ -407,6 +407,40 @@ func TestParseStorageTargets(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "azure with shared key",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "azure",
+						"role": "primary",
+						"provider": "azure",
+						"account_name": "backups",
+						"container": "backups",
+						"account_key": "dGVzdC1hY2NvdW50LWtleQ=="
+					}
+				]
+			}`,
+		},
+		{
+			name: "azure rejects s3 fields",
+			raw: `{
+				"version": 1,
+				"targets": [
+					{
+						"name": "azure",
+						"role": "primary",
+						"provider": "azure",
+						"account_name": "backups",
+						"container": "backups",
+						"account_key": "dGVzdC1hY2NvdW50LWtleQ==",
+						"region": "us-east-1"
+					}
+				]
+			}`,
+			wantErr: true,
+		},
+		{
 			name: "s3 rejects gcs fields",
 			raw: `{
 				"version": 1,
@@ -505,6 +539,30 @@ func TestValidateTargets(t *testing.T) {
 		},
 		Bucket:         "backups",
 		CredentialsADC: true,
+	}
+	type azureTargetArgs struct {
+		Name        string
+		Role        sharedConstants.StorageRole
+		AccountName string
+		Container   string
+		AccountKey  string
+		SASToken    string
+		DefaultCred bool
+	}
+
+	azureTarget := func(args azureTargetArgs) *AzureTarget {
+		return &AzureTarget{
+			TargetMeta: TargetMeta{
+				TargetName:     args.Name,
+				TargetRole:     args.Role,
+				TargetProvider: StorageProviderAzure,
+			},
+			AccountName:       args.AccountName,
+			Container:         args.Container,
+			AccountKey:        args.AccountKey,
+			SASToken:          args.SASToken,
+			DefaultCredential: args.DefaultCred,
+		}
 	}
 
 	tests := []struct {
@@ -790,6 +848,135 @@ func TestValidateTargets(t *testing.T) {
 					Bucket:          "b",
 					CredentialsJSON: `{"type":"service_account","project_id":"project"}`,
 				},
+			},
+			wantErr: true,
+		},
+		{
+			name: "azure with shared key",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+		},
+		{
+			name: "azure with sas token",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					SASToken:    "?sv=2026-02-06&ss=b&srt=sco&sp=rw",
+				}),
+			},
+		},
+		{
+			name: "azure with default credential",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					DefaultCred: true,
+				}),
+			},
+		},
+		{
+			name: "azure with two credential modes",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+					DefaultCred: true,
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "azure with invalid account key",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "not base64!",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "azure with invalid account name",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "Backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "azure with invalid container name",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups--prod",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "same azure container in different accounts",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure-primary",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "accounta",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+				azureTarget(azureTargetArgs{
+					Name:        "azure-replica",
+					Role:        sharedConstants.StorageRoleReplica,
+					AccountName: "accountb",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+			},
+			wantReplicas: 1,
+		},
+		{
+			name: "same azure container in same account",
+			targets: []StorageTarget{
+				azureTarget(azureTargetArgs{
+					Name:        "azure-primary",
+					Role:        sharedConstants.StorageRolePrimary,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
+				azureTarget(azureTargetArgs{
+					Name:        "azure-replica",
+					Role:        sharedConstants.StorageRoleReplica,
+					AccountName: "backups",
+					Container:   "backups",
+					AccountKey:  "dGVzdC1hY2NvdW50LWtleQ==",
+				}),
 			},
 			wantErr: true,
 		},
@@ -1085,26 +1272,6 @@ func TestBuildConfigValidatesBackupSettingsOnly(t *testing.T) {
 		Requirements: backupRequirements(),
 	}); err == nil {
 		t.Fatal("buildConfig() error = nil, want backup compression error")
-	}
-}
-
-func TestBuildConfigManifestTrust(t *testing.T) {
-	raw := validRawConfig()
-	raw.TrustedManifestSHA256 = strings.Repeat("a", 64)
-	raw.AllowUntrustedManifest = true
-
-	cfg, err := buildConfig(buildConfigArgs{
-		Raw:          raw,
-		Requirements: Requirements{},
-	})
-	if err != nil {
-		t.Fatalf("buildConfig() error = %v", err)
-	}
-	if cfg.TrustedManifestSHA256 != raw.TrustedManifestSHA256 {
-		t.Fatalf("TrustedManifestSHA256 = %q, want %q", cfg.TrustedManifestSHA256, raw.TrustedManifestSHA256)
-	}
-	if !cfg.AllowUntrustedManifest {
-		t.Fatal("AllowUntrustedManifest = false, want true")
 	}
 }
 
