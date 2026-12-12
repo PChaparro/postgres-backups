@@ -34,6 +34,7 @@ func NewVerifyCommand(dependencies Dependencies) *cobra.Command {
 	var encryption string
 	var manifestSHA256 string
 	var allowUntrustedManifest bool
+	var runTimeout string
 
 	command := &cobra.Command{
 		Use:   "verify",
@@ -47,6 +48,7 @@ func NewVerifyCommand(dependencies Dependencies) *cobra.Command {
 				Encryption:             encryption,
 				ManifestSHA256:         manifestSHA256,
 				AllowUntrustedManifest: allowUntrustedManifest,
+				RunTimeout:             runTimeout,
 			})
 		},
 	}
@@ -55,6 +57,7 @@ func NewVerifyCommand(dependencies Dependencies) *cobra.Command {
 	command.Flags().StringVar(&encryption, "encryption", "", "encryption algorithm: ml-kem-768-x25519 or x25519")
 	command.Flags().StringVar(&manifestSHA256, "manifest-sha256", "", "trusted SHA-256 of the plaintext manifest")
 	command.Flags().BoolVar(&allowUntrustedManifest, "allow-untrusted-manifest", false, "verify without a trusted manifest SHA-256")
+	command.Flags().StringVar(&runTimeout, sharedCLI.RunTimeoutFlag, "", "maximum run duration, such as 6h")
 	_ = command.MarkFlagRequired("run-id")
 
 	return command
@@ -68,6 +71,7 @@ type runVerifyArgs struct {
 	Encryption             string
 	ManifestSHA256         string
 	AllowUntrustedManifest bool
+	RunTimeout             string
 }
 
 // runVerify loads configuration, verifies one run, and reports the result.
@@ -87,6 +91,9 @@ func runVerify(args runVerifyArgs) error {
 	}
 	if args.Command.Flags().Changed("encryption") {
 		overrides.Encryption = &args.Encryption
+	}
+	if args.Command.Flags().Changed(sharedCLI.RunTimeoutFlag) {
+		overrides.RunTimeout = &args.RunTimeout
 	}
 
 	cfg, err := config.Load(config.LoadArgs{

@@ -13,7 +13,7 @@ Each page covers the synopsis, flags, required environment, behavior, and exampl
 
 ## Shared configuration
 
-Commands read the process environment and, in development, an optional `.env` file. The settings below are used by more than one command; each command page lists every setting it uses and links here for shared descriptions and requirements.
+Commands read the process environment and, in development, an optional `.env` file. The settings below are used by more than one command; each command page lists every setting it uses and links here for shared descriptions and requirements. Flags override environment variables for that invocation, and environment variables override defaults. Only non-secret, per-invocation settings have flags; see [Configuration and flags](../../CONTRIBUTING.md#configuration-and-flags) for the criteria.
 
 | Variable | Description | Requirement | CLI flag |
 | --- | --- | --- | --- |
@@ -37,17 +37,19 @@ Commands read the process environment and, in development, an optional `.env` fi
 
 ### Execution
 
-| Variable | Description | Requirement |
-| --- | --- | --- |
-| `RUN_TIMEOUT` | Maximum duration for `backup`, `verify`, `decrypt`, or `restore`. Uses Go duration syntax, for example `90m`, `6h`, `1h30m`, or `1.5h`. | Optional; default `6h`; must be positive. Units are `ns` (nanoseconds), `us`/`µs` (microseconds), `ms` (milliseconds), `s` (seconds), `m` (minutes), and `h` (hours); `d` (days) and `w` (weeks) are not supported. |
+| Variable | Description | Requirement | CLI flag |
+| --- | --- | --- | --- |
+| `RUN_TIMEOUT` | Maximum duration for `backup`, `verify`, `decrypt`, or `restore`. Uses Go duration syntax, for example `90m`, `6h`, `1h30m`, or `1.5h`. | Optional; default `6h`; must be positive. Units are `ns` (nanoseconds), `us`/`µs` (microseconds), `ms` (milliseconds), `s` (seconds), `m` (minutes), and `h` (hours); `d` (days) and `w` (weeks) are not supported. | `--run-timeout` (`backup`, `verify`, `decrypt`, `restore`) |
+
+`replicate` and `reconcile` validate `RUN_TIMEOUT` but do not apply a timeout, so they do not expose `--run-timeout`.
 
 ### Retention
 
 `backup`, `replicate`, and `reconcile` use these settings. Retention runs after a successful backup or repair and does not run during a dry run.
 
-| Variable | Description | Requirement |
-| --- | --- | --- |
-| `RETENTION_ENABLED` | Delete eligible complete runs after a successful operation. | Optional; default `true`. |
-| `RETENTION_DAYS` | Minimum age in days before a complete run can be deleted. | Optional; default `30`; range `1`–`36500`. |
-| `RETENTION_MIN_COUNT` | Minimum number of newest complete runs to keep regardless of age. | Optional; default `7`; minimum `1`. |
-| `RETENTION_DRY_RUN` | Report planned deletions without deleting objects. | Optional; default `false`. |
+| Variable | Description | Requirement | CLI flag |
+| --- | --- | --- | --- |
+| `RETENTION_ENABLED` | Delete eligible complete runs after a successful operation. | Optional; default `true`. | `--retention-enabled` |
+| `RETENTION_DAYS` | Minimum age in days before a complete run can be deleted. | Optional; default `30`; range `1`–`36500`. | `--retention-days` |
+| `RETENTION_MIN_COUNT` | Minimum number of newest complete runs to keep regardless of age. | Optional; default `7`; minimum `1`. | `--retention-min-count` |
+| `RETENTION_DRY_RUN` | Report planned deletions without deleting objects. | Optional; default `false`. | `--retention-dry-run` |

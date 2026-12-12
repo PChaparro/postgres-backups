@@ -294,6 +294,12 @@ func TestApplyOverrides(t *testing.T) {
 	encryption := "x25519"
 	compression := "zstd"
 	allowInsecure := true
+	includeGlobals := true
+	runTimeout := "90m"
+	retentionEnabled := false
+	retentionDays := 14
+	retentionMinCount := 3
+	retentionDryRun := true
 	raw := validRawConfig()
 
 	applyOverrides(applyOverridesArgs{
@@ -302,6 +308,14 @@ func TestApplyOverrides(t *testing.T) {
 			Encryption:             &encryption,
 			Compression:            &compression,
 			AllowInsecureTransport: &allowInsecure,
+			IncludeGlobals:         &includeGlobals,
+			RunTimeout:             &runTimeout,
+			Retention: RetentionOverrides{
+				Enabled:  &retentionEnabled,
+				Days:     &retentionDays,
+				MinCount: &retentionMinCount,
+				DryRun:   &retentionDryRun,
+			},
 		},
 	})
 
@@ -313,6 +327,24 @@ func TestApplyOverrides(t *testing.T) {
 	}
 	if !raw.AllowInsecureTransport {
 		t.Fatal("AllowInsecureTransport = false, want true")
+	}
+	if !raw.IncludeGlobals {
+		t.Fatal("IncludeGlobals = false, want true")
+	}
+	if raw.RunTimeout != runTimeout {
+		t.Fatalf("RunTimeout = %q, want %q", raw.RunTimeout, runTimeout)
+	}
+	if raw.RetentionEnabled {
+		t.Fatal("RetentionEnabled = true, want false")
+	}
+	if raw.RetentionDays != retentionDays {
+		t.Fatalf("RetentionDays = %d, want %d", raw.RetentionDays, retentionDays)
+	}
+	if raw.RetentionMinCount != retentionMinCount {
+		t.Fatalf("RetentionMinCount = %d, want %d", raw.RetentionMinCount, retentionMinCount)
+	}
+	if !raw.RetentionDryRun {
+		t.Fatal("RetentionDryRun = false, want true")
 	}
 }
 

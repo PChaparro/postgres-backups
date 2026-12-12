@@ -22,16 +22,23 @@ type ReplicationDependencies struct {
 	NewStore func(context.Context, config.StorageTarget) (sharedDefinitions.ObjectStore, error)
 }
 
+// loadReplicationConfigArgs holds the inputs for loadReplicationConfig.
+type loadReplicationConfigArgs struct {
+	Command   *cobra.Command
+	Retention config.RetentionOverrides
+}
+
 // loadReplicationConfig loads configuration that does not consume the source
 // database, recipients, or a private identity.
-func loadReplicationConfig(command *cobra.Command) (*config.Config, error) {
+func loadReplicationConfig(args loadReplicationConfigArgs) (*config.Config, error) {
 	return config.Load(config.LoadArgs{
 		Requirements: config.Requirements{Retention: true},
 		Overrides: config.Overrides{
 			AllowInsecureTransport: sharedCLI.BoolFlagOverride(sharedCLI.BoolFlagOverrideArgs{
-				Command: command,
+				Command: args.Command,
 				Name:    sharedCLI.AllowInsecureTransportFlag,
 			}),
+			Retention: args.Retention,
 		},
 	})
 }

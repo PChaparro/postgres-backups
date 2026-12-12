@@ -10,7 +10,7 @@ postgres-backups replicate [flags]
 
 ## Arguments
 
-`replicate` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. `--target` limits the repair to one replica; `--dry-run`, `--concurrency`, and `--json` control planning, parallelism, and output. The only shared setting is the persistent `--allow-insecure-transport` flag documented in [Shared configuration](README.md#shared-configuration).
+`replicate` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. `--target` limits the repair to one replica; `--dry-run`, `--concurrency`, and `--json` control planning, parallelism, and output. The shared `--allow-insecure-transport` and retention flags are documented in [Shared configuration](README.md#shared-configuration).
 
 ## Environment and flags
 
@@ -21,10 +21,10 @@ The command reads the shared settings below. Their descriptions and requirements
 | `ENVIRONMENT` | — |
 | `STORAGE_TARGETS` | — |
 | `ALLOW_INSECURE_TRANSPORT` | `--allow-insecure-transport` |
-| `RETENTION_ENABLED` | — |
-| `RETENTION_DAYS` | — |
-| `RETENTION_MIN_COUNT` | — |
-| `RETENTION_DRY_RUN` | — |
+| `RETENTION_ENABLED` | `--retention-enabled` |
+| `RETENTION_DAYS` | `--retention-days` |
+| `RETENTION_MIN_COUNT` | `--retention-min-count` |
+| `RETENTION_DRY_RUN` | `--retention-dry-run` |
 | `RUN_TIMEOUT` | — |
 | `LOG_LEVEL` | — |
 | `LOG_FORMAT` | — |
