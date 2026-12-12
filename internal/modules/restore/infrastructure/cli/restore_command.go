@@ -38,6 +38,7 @@ func NewRestoreCommand(dependencies Dependencies) *cobra.Command {
 	var confirmed bool
 	var manifestSHA256 string
 	var allowUntrustedManifest bool
+	var runTimeout string
 
 	command := &cobra.Command{
 		Use:   "restore",
@@ -53,6 +54,7 @@ func NewRestoreCommand(dependencies Dependencies) *cobra.Command {
 				Confirmed:              confirmed,
 				ManifestSHA256:         manifestSHA256,
 				AllowUntrustedManifest: allowUntrustedManifest,
+				RunTimeout:             runTimeout,
 			})
 		},
 	}
@@ -63,6 +65,7 @@ func NewRestoreCommand(dependencies Dependencies) *cobra.Command {
 	command.Flags().BoolVar(&confirmed, "yes", false, "confirm writing to RESTORE_DATABASE_URL")
 	command.Flags().StringVar(&manifestSHA256, "manifest-sha256", "", "trusted SHA-256 of the plaintext manifest")
 	command.Flags().BoolVar(&allowUntrustedManifest, "allow-untrusted-manifest", false, "restore without a trusted manifest SHA-256")
+	command.Flags().StringVar(&runTimeout, sharedCLI.RunTimeoutFlag, "", "maximum run duration, such as 6h")
 	_ = command.MarkFlagRequired("run-id")
 
 	return command
@@ -78,6 +81,7 @@ type runRestoreArgs struct {
 	Confirmed              bool
 	ManifestSHA256         string
 	AllowUntrustedManifest bool
+	RunTimeout             string
 }
 
 // runRestore loads configuration, restores one run, and reports the result.
@@ -94,6 +98,9 @@ func runRestore(args runRestoreArgs) error {
 	}
 	if args.Command.Flags().Changed("encryption") {
 		overrides.Encryption = &args.Encryption
+	}
+	if args.Command.Flags().Changed(sharedCLI.RunTimeoutFlag) {
+		overrides.RunTimeout = &args.RunTimeout
 	}
 
 	cfg, err := config.Load(config.LoadArgs{

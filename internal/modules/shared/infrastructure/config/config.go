@@ -753,11 +753,22 @@ type LoadArgs struct {
 	Overrides    Overrides
 }
 
+// RetentionOverrides contains retention values supplied by CLI flags.
+type RetentionOverrides struct {
+	Enabled  *bool
+	Days     *int
+	MinCount *int
+	DryRun   *bool
+}
+
 // Overrides contains non-secret values supplied by CLI flags.
 type Overrides struct {
 	Encryption             *string
 	Compression            *string
 	AllowInsecureTransport *bool
+	IncludeGlobals         *bool
+	RunTimeout             *string
+	Retention              RetentionOverrides
 }
 
 type rawConfig struct {
@@ -850,6 +861,24 @@ func applyOverrides(args applyOverridesArgs) {
 	}
 	if args.Overrides.AllowInsecureTransport != nil {
 		args.Raw.AllowInsecureTransport = *args.Overrides.AllowInsecureTransport
+	}
+	if args.Overrides.IncludeGlobals != nil {
+		args.Raw.IncludeGlobals = *args.Overrides.IncludeGlobals
+	}
+	if args.Overrides.RunTimeout != nil {
+		args.Raw.RunTimeout = *args.Overrides.RunTimeout
+	}
+	if args.Overrides.Retention.Enabled != nil {
+		args.Raw.RetentionEnabled = *args.Overrides.Retention.Enabled
+	}
+	if args.Overrides.Retention.Days != nil {
+		args.Raw.RetentionDays = *args.Overrides.Retention.Days
+	}
+	if args.Overrides.Retention.MinCount != nil {
+		args.Raw.RetentionMinCount = *args.Overrides.Retention.MinCount
+	}
+	if args.Overrides.Retention.DryRun != nil {
+		args.Raw.RetentionDryRun = *args.Overrides.Retention.DryRun
 	}
 }
 

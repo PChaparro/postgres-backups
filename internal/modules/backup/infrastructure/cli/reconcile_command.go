@@ -23,6 +23,7 @@ func NewReconcileCommand(dependencies ReplicationDependencies) *cobra.Command {
 	var dryRun bool
 	var concurrency int
 	var jsonOutput bool
+	var retentionFlags *retentionFlagValues
 
 	command := &cobra.Command{
 		Use:   "reconcile",
@@ -38,6 +39,7 @@ func NewReconcileCommand(dependencies ReplicationDependencies) *cobra.Command {
 				DryRun:       dryRun,
 				Concurrency:  concurrency,
 				JSON:         jsonOutput,
+				Retention:    retentionFlags,
 			})
 		},
 	}
@@ -48,6 +50,7 @@ func NewReconcileCommand(dependencies ReplicationDependencies) *cobra.Command {
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "report the copy plan without writing")
 	command.Flags().IntVar(&concurrency, "concurrency", 4, "simultaneous object copies per target")
 	command.Flags().BoolVar(&jsonOutput, "json", false, "write the result as JSON to stdout")
+	retentionFlags = registerRetentionFlags(command)
 
 	return command
 }
@@ -62,6 +65,7 @@ type runReconcileArgs struct {
 	DryRun       bool
 	Concurrency  int
 	JSON         bool
+	Retention    *retentionFlagValues
 }
 
 // runReconcile loads configuration, repairs recent runs, and reports the outcome.
@@ -83,7 +87,10 @@ func runReconcile(args runReconcileArgs) error {
 		})
 	}
 
-	cfg, err := loadReplicationConfig(args.Command)
+	cfg, err := loadReplicationConfig(loadReplicationConfigArgs{
+		Command:   args.Command,
+		Retention: args.Retention.overrides(args.Command),
+	})
 	if err != nil {
 		return sharedCLI.WithCode(sharedCLI.WithCodeArgs{
 			Code: 1,
