@@ -31,6 +31,9 @@ type Dependencies struct {
 func NewBackupCommand(dependencies Dependencies) *cobra.Command {
 	var encryption string
 	var compression string
+	var includeGlobals bool
+	var runTimeout string
+	var retentionFlags *retentionFlagValues
 
 	command := &cobra.Command{
 		Use:   "backup",
@@ -38,26 +41,35 @@ func NewBackupCommand(dependencies Dependencies) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return runBackup(runBackupArgs{
-				Command:      command,
-				Dependencies: dependencies,
-				Encryption:   encryption,
-				Compression:  compression,
+				Command:        command,
+				Dependencies:   dependencies,
+				Encryption:     encryption,
+				Compression:    compression,
+				IncludeGlobals: includeGlobals,
+				RunTimeout:     runTimeout,
+				Retention:      retentionFlags,
 			})
 		},
 	}
 
 	command.Flags().StringVar(&encryption, "encryption", "", "encryption algorithm: ml-kem-768-x25519 or x25519")
 	command.Flags().StringVar(&compression, "compression", "", "compression: gzip, zstd, or none")
+	command.Flags().BoolVar(&includeGlobals, "include-globals", false, "dump cluster-wide roles and privileges")
+	command.Flags().StringVar(&runTimeout, sharedCLI.RunTimeoutFlag, "", "maximum run duration, such as 6h")
+	retentionFlags = registerRetentionFlags(command)
 
 	return command
 }
 
 // runBackupArgs holds the inputs for runBackup.
 type runBackupArgs struct {
-	Command      *cobra.Command
-	Dependencies Dependencies
-	Encryption   string
-	Compression  string
+	Command        *cobra.Command
+	Dependencies   Dependencies
+	Encryption     string
+	Compression    string
+	IncludeGlobals bool
+	RunTimeout     string
+	Retention      *retentionFlagValues
 }
 
 // runBackup loads configuration, wires the use case, and reports the result.
@@ -67,12 +79,19 @@ func runBackup(args runBackupArgs) error {
 			Command: args.Command,
 			Name:    sharedCLI.AllowInsecureTransportFlag,
 		}),
+		Retention: args.Retention.overrides(args.Command),
 	}
 	if args.Command.Flags().Changed("encryption") {
 		overrides.Encryption = &args.Encryption
 	}
 	if args.Command.Flags().Changed("compression") {
 		overrides.Compression = &args.Compression
+	}
+	if args.Command.Flags().Changed("include-globals") {
+		overrides.IncludeGlobals = &args.IncludeGlobals
+	}
+	if args.Command.Flags().Changed(sharedCLI.RunTimeoutFlag) {
+		overrides.RunTimeout = &args.RunTimeout
 	}
 
 	cfg, err := config.Load(config.LoadArgs{

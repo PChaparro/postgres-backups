@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.5.0](https://github.com/PChaparro/postgres-backups/compare/a61665defe03571f967416f50e5a7d4039775dc9..v0.5.0) - 2026-12-12
+#### Features
+- (**cli**) add per-invocation flags for retention, globals, and run timeout (#15) - ([842d2b5](https://github.com/PChaparro/postgres-backups/commit/842d2b5d289fa45aee52fecc00972288ca80516d)) - Pedro Chaparro
+#### Refactoring
+- adopt modern Go idioms across the codebase (#13) - ([a61665d](https://github.com/PChaparro/postgres-backups/commit/a61665defe03571f967416f50e5a7d4039775dc9)) - Pedro Chaparro
+
+- - -
+
 ## [v0.4.0](https://github.com/PChaparro/postgres-backups/compare/d5cba2c373ed061eb3271d8896316c4abd578720..v0.4.0) - 2026-12-11
 #### Features
 - (**storage**) add SFTP provider (#12) - ([d5cba2c](https://github.com/PChaparro/postgres-backups/commit/d5cba2c373ed061eb3271d8896316c4abd578720)) - Pedro Chaparro

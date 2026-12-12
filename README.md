@@ -45,7 +45,7 @@ Most PostgreSQL backup tools stop at running `pg_dump` and uploading the resulti
 - **Loss of every private identity means the backups cannot be decrypted**. Keep a recovery identity in a separate store and test it periodically.
 - **We recommend validating the `manifest_sha256` emitted by `backup` before recovering a backup**: it is the provenance anchor, and without it a storage writer who knows the recipients could substitute a run.
 - **The `export` examples are illustrative**. Literal secrets in `export DATABASE_URL=...` or similar lines are saved in shell history and remain in the process environment, where they are inherited by child processes and can be read by other processes running as the same user. In production, inject variables from your scheduler or secret manager, or load them from a private `0600` file.
-- **The container `-e` examples are illustrative**. Values passed with `-e` are visible in process listings and container metadata, for example through `docker inspect`. Prefer `--env-file` with mode `0600`, mounted secrets, or your orchestrator's secret manager.
+- **The container `-e` examples are illustrative**. Values passed with `-e` are visible in process listings and container metadata, for example through `docker inspect`. `--env-file` avoids the host command line and shell history, but the values still enter the container environment and remain visible through `docker inspect`. Use mounted secrets or your orchestrator's secret manager when that exposure is not acceptable.
 
 ## Quick start
 
