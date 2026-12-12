@@ -10,10 +10,10 @@ postgres-backups backup [flags]
 
 ## Arguments
 
-`backup` takes no values directly after the command name; every input is passed with a flag or environment variable, and it has no `--run-id` flag; the run ID is generated from the current UTC time plus four random bytes. The command-specific flags are `--encryption` and `--compression`, both string-valued, and they override their environment equivalents for that invocation. The persistent `--allow-insecure-transport` flag is shared by every command and documented in [Shared configuration](README.md#shared-configuration):
+`backup` takes no values directly after the command name; every input is passed with a flag or environment variable, and it has no `--run-id` flag; the run ID is generated from the current UTC time plus four random bytes. The command-specific flags are `--encryption`, `--compression`, and `--include-globals`, and they override their environment equivalents for that invocation. The command also accepts `--run-timeout` and the retention flags described in [Shared configuration](README.md#shared-configuration). The persistent `--allow-insecure-transport` flag is shared by every command:
 
 ```bash
-postgres-backups backup --encryption x25519 --compression zstd
+postgres-backups backup --encryption x25519 --compression zstd --include-globals --retention-dry-run
 ```
 
 ## Environment and flags
@@ -26,11 +26,11 @@ The command reads the shared settings below. Their descriptions and requirements
 | `STORAGE_TARGETS` | — |
 | `ALLOW_INSECURE_TRANSPORT` | `--allow-insecure-transport` |
 | `ENCRYPTION` | `--encryption` |
-| `RETENTION_ENABLED` | — |
-| `RETENTION_DAYS` | — |
-| `RETENTION_MIN_COUNT` | — |
-| `RETENTION_DRY_RUN` | — |
-| `RUN_TIMEOUT` | — |
+| `RETENTION_ENABLED` | `--retention-enabled` |
+| `RETENTION_DAYS` | `--retention-days` |
+| `RETENTION_MIN_COUNT` | `--retention-min-count` |
+| `RETENTION_DRY_RUN` | `--retention-dry-run` |
+| `RUN_TIMEOUT` | `--run-timeout` |
 | `LOG_LEVEL` | — |
 | `LOG_FORMAT` | — |
 
@@ -42,7 +42,7 @@ Command-specific settings:
 | `ML_KEM_768_X25519_RECIPIENTS` | Public recipients for the `ml-kem-768-x25519` algorithm. | Required when `ENCRYPTION=ml-kem-768-x25519`. | — |
 | `X25519_RECIPIENTS` | Public recipients for the `x25519` algorithm. | Required when `ENCRYPTION=x25519`. | — |
 | `COMPRESSION` | Compression passed to `pg_dump`: `gzip`, `zstd`, or `none`. | Optional; default `gzip`. | `--compression` |
-| `INCLUDE_GLOBALS` | Dump cluster-wide roles and privileges as `globals.sql.enc`. | Optional; default `false`. | — |
+| `INCLUDE_GLOBALS` | Dump cluster-wide roles and privileges as `globals.sql.enc`. | Optional; default `false`. | `--include-globals` |
 
 `backup` does **not** use a private identity.
 

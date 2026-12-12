@@ -116,6 +116,33 @@ tests/
 
 Keep the tree tidy: do not create empty folders, and add a folder only when it contains code or documentation that is actually used.
 
+## Configuration and flags
+
+All configuration is read in `internal/modules/shared/infrastructure/config`. Precedence is **CLI flags > environment variables > built-in defaults**, and validation happens once in `config.Load` before database or storage I/O.
+
+Do not add a flag for every environment variable. A setting gets a flag only when all of these are true:
+
+- it is **not a secret** (no database URLs, access keys, passwords, or private identities);
+- it is a **short scalar** that stays readable in shell history and process listings;
+- it makes sense **per invocation**, so an operator can override it without redeploying or editing `.env`;
+- the flag has a clear command scope and is consumed by that command.
+
+Keep a setting environment-only when any of these apply:
+
+- it is sensitive, or points to sensitive material, and would leak through `ps`, shell history, or CI logs;
+- it is structured or large, such as the `STORAGE_TARGETS` document;
+- it bootstraps configuration itself, such as `ENVIRONMENT`, which decides whether `.env` is loaded;
+- it is deployment-wide logging or runtime policy that should not change per run;
+- the value is tied to another setting that already has a selector, such as the algorithm-specific identity files selected by `ENCRYPTION`.
+
+When adding a flag:
+
+1. Register it only on commands that consume the value.
+2. Extend `config.Overrides` and apply it in `applyOverrides`; do not read flags inside the config package.
+3. Use `Flags().Changed` so an unset flag leaves the environment value untouched. For booleans, keep explicit `--flag=false` working so it can override an environment `true`.
+4. Validate invalid values through the existing config validation and name the setting without printing its value.
+5. Update the command page in `docs/commands/` and the shared configuration table.
+
 ## Tests
 
 - Use real dependencies wherever possible: testcontainers, a disposable PostgreSQL instance, MinIO, and the real age CLI.

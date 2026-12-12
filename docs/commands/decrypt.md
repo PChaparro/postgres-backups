@@ -10,7 +10,7 @@ postgres-backups decrypt [flags]
 
 ## Arguments
 
-`decrypt` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. Use `--object` to select `database` (default), `globals`, or `manifest`, and choose exactly one output mode: `--output <path>` or `--stdout`. Add `--force` to overwrite an existing `--output` file. The shared `--encryption`, `--manifest-sha256`, and `--allow-untrusted-manifest` flags are documented in [Shared configuration](README.md#shared-configuration).
+`decrypt` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. Use `--object` to select `database` (default), `globals`, or `manifest`, and choose exactly one output mode: `--output <path>` or `--stdout`. Add `--force` to overwrite an existing `--output` file. The shared `--encryption`, `--manifest-sha256`, `--allow-untrusted-manifest`, and `--run-timeout` flags are documented in [Shared configuration](README.md#shared-configuration).
 
 The trusted digest is the expected SHA-256 of the plaintext manifest. Set it with `--manifest-sha256` or `TRUSTED_MANIFEST_SHA256`; the flag wins. If neither is set, the command fails unless `--allow-untrusted-manifest` is enabled.
 
@@ -28,7 +28,7 @@ The command reads the shared settings below. Their descriptions and requirements
 | `X25519_IDENTITY_FILE` | — |
 | `TRUSTED_MANIFEST_SHA256` | `--manifest-sha256` |
 | `ALLOW_UNTRUSTED_MANIFEST` | `--allow-untrusted-manifest` |
-| `RUN_TIMEOUT` | — |
+| `RUN_TIMEOUT` | `--run-timeout` |
 | `LOG_LEVEL` | — |
 | `LOG_FORMAT` | — |
 

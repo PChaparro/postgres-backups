@@ -10,7 +10,7 @@ postgres-backups verify [flags]
 
 ## Arguments
 
-`verify` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. It also accepts the shared `--encryption`, `--manifest-sha256`, and `--allow-untrusted-manifest` flags, documented in [Shared configuration](README.md#shared-configuration).
+`verify` takes no values directly after the command name; every input is passed with a flag, and `--run-id` is required. It also accepts the shared `--encryption`, `--manifest-sha256`, `--allow-untrusted-manifest`, and `--run-timeout` flags, documented in [Shared configuration](README.md#shared-configuration).
 
 ## Environment and flags
 
@@ -26,7 +26,7 @@ The command reads the shared settings below. Their descriptions and requirements
 | `X25519_IDENTITY_FILE` | — |
 | `TRUSTED_MANIFEST_SHA256` | `--manifest-sha256` |
 | `ALLOW_UNTRUSTED_MANIFEST` | `--allow-untrusted-manifest` |
-| `RUN_TIMEOUT` | — |
+| `RUN_TIMEOUT` | `--run-timeout` |
 | `LOG_LEVEL` | — |
 | `LOG_FORMAT` | — |
 
